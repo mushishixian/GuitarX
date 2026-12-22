@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  font: 17px/145% system-ui, 'Segoe UI', Roboto, sans-serif;
+  color-scheme: light;
+
+  /* Tuner gauge colors (light) */
+  --gauge-bg: #ffffff;
+  --gauge-border: #e4e4e7;
+  --gauge-tick: #a1a1aa;
+  --gauge-label: #71717a;
+  --gauge-needle: #3f3f46;
+  --gauge-text: #18181b;
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Tuner gauge colors (dark) */
+  --gauge-bg: #141416;
+  --gauge-border: #26262b;
+  --gauge-tick: #52525b;
+  --gauge-label: #a1a1aa;
+  --gauge-needle: #d4d4d8;
+  --gauge-text: #fafafa;
+}
