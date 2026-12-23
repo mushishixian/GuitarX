@@ -140,6 +140,14 @@ npm run tauri dev
 
 会自动拉起 Vite 并打开桌面窗口，热更新同浏览器版。
 
+## 音频调试日志
+
+采集与音高检测链路内置了可开关的日志（`src/audio/debugLog.ts`），默认关闭、零开销：
+
+- 打开：访问 `http://localhost:1420/?debug`，或在控制台执行 `localStorage.setItem('guitarx.debug','1')` 后刷新；
+- 查看：控制台里 `guitarxLog.dump()`（表格）/ `guitarxLog.get()` / `guitarxLog.clear()`；
+- 内存里保留最近 500 条，含时间戳、设备参数、每次音高检测（Hz/音级/音分/清晰度/窗长/RMS）、音名切换、目标弦匹配与噪声门事件。
+
 ## 常用命令
 
 | 命令 | 说明 |

@@ -1,3 +1,5 @@
+import { audioLog } from '@/audio/debugLog'
+
 export interface AudioInputDevice {
   deviceId: string
   label: string
@@ -54,12 +56,24 @@ export async function startGuitarInput(deviceId?: string): Promise<GuitarInputHa
       },
     })
   } catch (e) {
+    audioLog('input', 'getUserMedia error', {
+      name: e instanceof DOMException ? e.name : 'Error',
+      message: e instanceof Error ? e.message : String(e),
+    })
     void context.close().catch(() => undefined)
     throw e
   }
   if (context.state === 'suspended') {
     await context.resume().catch(() => undefined)
   }
+  audioLog('input', 'capture started', {
+    deviceId: deviceId ?? '(default)',
+    sampleRate: context.sampleRate,
+    ctxState: context.state,
+    baseLatencyMs: Math.round(context.baseLatency * 1000),
+    trackLabel: stream.getAudioTracks()[0]?.label,
+    settings: stream.getAudioTracks()[0]?.getSettings(),
+  })
 
   const source = context.createMediaStreamSource(stream)
   const analyser = context.createAnalyser()
@@ -76,6 +90,7 @@ export async function startGuitarInput(deviceId?: string): Promise<GuitarInputHa
   const stop = () => {
     if (stopped) return
     stopped = true
+    audioLog('input', 'capture stopped', { sampleRate: context.sampleRate })
     source.disconnect()
     analyser.disconnect()
     keepAlive.disconnect()

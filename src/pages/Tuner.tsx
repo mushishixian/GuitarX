@@ -15,13 +15,14 @@ import {
   Volume2,
 } from 'lucide-react'
 
+import { audioLog } from '@/audio/debugLog'
 import {
   listAudioInputs,
   startGuitarInput,
   type AudioInputDevice,
   type GuitarInputHandle,
 } from '@/audio/input'
-import { analyzeTone, detectPitch, frequencyToPitch, type PitchResult, type ToneAnalysis } from '@/audio/pitch'
+import { adaptiveWindowSize, analyzeTone, detectPitch, frequencyToPitch, type PitchResult, type ToneAnalysis } from '@/audio/pitch'
 import { playFrequency } from '@/audio/playback'
 import { midiToFrequency, pluckTone } from '@/audio/synth'
 import ThemeToggle from '@/components/ThemeToggle'
@@ -57,22 +58,20 @@ function TunerGauge({ result }: { result: Omit<PitchResult, 'clarity'> | null })
     return [cx + r * Math.cos(a), cy + r * Math.sin(a)] as const
   }
   const targetCents = result ? Math.max(-50, Math.min(50, result.cents)) : 0
-  // 平滑指针：向目标音分逐帧逼近，移动看得见、不跳变。
-  const [cents, setCents] = useState(0)
-  const centsRef = useRef(0)
+  // 指针平滑：直接写 SVG transform，不走 setState（每帧重渲染整页太贵）。
+  const needleRef = useRef<SVGGElement | null>(null)
+  const currentRef = useRef(0)
   useEffect(() => {
     let raf = 0
     const tick = () => {
-      const diff = targetCents - centsRef.current
+      const diff = targetCents - currentRef.current
       if (Math.abs(diff) < 0.05) {
-        if (centsRef.current !== targetCents) {
-          centsRef.current = targetCents
-          setCents(targetCents)
-        }
+        currentRef.current = targetCents
+        needleRef.current?.setAttribute('transform', `rotate(${targetCents * 2.2} 200 205)`)
         return
       }
-      centsRef.current += diff * 0.18
-      setCents(centsRef.current)
+      currentRef.current += diff * 0.18
+      needleRef.current?.setAttribute('transform', `rotate(${currentRef.current * 2.2} 200 205)`)
       raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
@@ -113,7 +112,7 @@ function TunerGauge({ result }: { result: Omit<PitchResult, 'clarity'> | null })
         )
       })}
       <circle cx={cx} cy={cy} r={94} fill="var(--gauge-bg)" stroke="var(--gauge-border)" />
-      <g transform={`rotate(${cents * 2.2} ${cx} ${cy})`}>
+      <g ref={needleRef} transform={`rotate(${targetCents * 2.2} ${cx} ${cy})`}>
         <line
           x1={cx}
           y1={cy}
@@ -433,6 +432,9 @@ export default function TunerPage() {
   const [liveRunning, setLiveRunning] = useState(false)
   const [liveError, setLiveError] = useState<string | null>(null)
   const [trackInfo, setTrackInfo] = useState<string | null>(null)
+  const [levelDb, setLevelDb] = useState<number | null>(null)
+  const [latencyMs, setLatencyMs] = useState<number | null>(null)
+  const [deviceLabel, setDeviceLabel] = useState<string | null>(null)
   const handleRef = useRef<GuitarInputHandle | null>(null)
   const ctxResumeRef = useRef<(() => void) | null>(null)
   const frameRef = useRef<Float32Array<ArrayBuffer>>(new Float32Array(8192))
@@ -443,12 +445,18 @@ export default function TunerPage() {
   const modeRef = useRef(mode)
   const selectedIdxRef = useRef(selectedIdx)
   const targetsRef = useRef<number[]>([])
+  const noiseGateRef = useRef(noiseGate)
+  const harmonicsRef = useRef(harmonics)
+  const a4Ref = useRef(a4)
 
   useEffect(() => {
     sensitivityRef.current = sensitivity
     modeRef.current = mode
     selectedIdxRef.current = selectedIdx
     targetsRef.current = [...targets]
+    noiseGateRef.current = noiseGate
+    harmonicsRef.current = harmonics
+    a4Ref.current = a4
   })
 
   useEffect(() => {
@@ -477,6 +485,7 @@ export default function TunerPage() {
 
   const stopLive = useCallback(() => {
     cancelAnimationFrame(rafRef.current)
+    audioLog('tuner', 'stopLive')
     if (ctxResumeRef.current) {
       window.removeEventListener('pointerdown', ctxResumeRef.current)
       window.removeEventListener('keydown', ctxResumeRef.current)
@@ -486,6 +495,9 @@ export default function TunerPage() {
     handleRef.current = null
     setLiveRunning(false)
     setTrackInfo(null)
+    setLevelDb(null)
+    setLatencyMs(null)
+    setDeviceLabel(null)
     ringRef.current.fill(0)
     ringPosRef.current = 0
   }, [])
@@ -508,6 +520,8 @@ export default function TunerPage() {
       `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · ${track?.label || '未知设备'} · ctx ${handle.context.state}`,
     )
     if (settings?.deviceId) setDeviceId(settings.deviceId)
+    setLatencyMs(Math.round(handle.context.baseLatency * 1000))
+    setDeviceLabel(track?.label || '未知设备')
     void refreshDevicesList()
 
     // 自动启动时上下文可能被浏览器暂停：页面任意点击/按键时唤醒一次。
@@ -527,6 +541,22 @@ export default function TunerPage() {
     let lastRms = 0
     let lastCtxState = handle.context.state
     let lastResumeAt = 0
+    let lastFreq = 0
+    let committedMidi = -1
+    let missCount = 0
+    let lastMatchLog = ''
+    let lastFallbackMidi = -1
+    const midiHistory: number[] = []
+    audioLog('tuner', 'startLive', {
+      sampleRate: handle.sampleRate,
+      device: track?.label,
+      deviceId: settings?.deviceId,
+      ctxState: handle.context.state,
+      noiseGate: noiseGateRef.current,
+      harmonics: harmonicsRef.current,
+      a4: a4Ref.current,
+      mode: modeRef.current,
+    })
 
     const draw = (now: number) => {
       rafRef.current = requestAnimationFrame(draw)
@@ -535,6 +565,7 @@ export default function TunerPage() {
       analyser.getFloatTimeDomainData(frame)
       if (handle.context.state !== lastCtxState) {
         lastCtxState = handle.context.state
+        audioLog('input', 'ctx state changed', { state: lastCtxState })
         setTrackInfo(
           `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · ${track?.label || '未知设备'} · ctx ${lastCtxState}`,
         )
@@ -557,32 +588,132 @@ export default function TunerPage() {
       }
       ringPosRef.current = pos
       lastRms = Math.sqrt(sum / advance)
-      if (now - lastPitchAt >= 60) {
-        lastPitchAt = now
-        if (lastRms < 0.005) {
-          setResult(null)
-          return
-        }
-        const minClarity = 1 - (sensitivityRef.current / 100) * 0.3
-        const detected = detectPitch(frame.slice(), handle.sampleRate, minClarity)
-        if (detected) {
-          setResult(detected)
-          if (modeRef.current === 'auto') {
-            const targetsNow = targetsRef.current
-            let best = 0
-            let bestDist = Infinity
-            targetsNow.forEach((t, i) => {
-              const d = Math.abs(detected.midi - t)
-              if (d < bestDist) {
-                bestDist = d
-                best = i
-              }
-            })
-            if (bestDist <= 1) setDetectedIdx(best)
-          }
-        } else {
+
+      // 10Hz 统一刷新 UI：电平 + 音高（更高的频率对读数没有意义，还拖累渲染）。
+      if (now - lastPitchAt < 100) return
+      lastPitchAt = now
+      setLevelDb(lastRms > 0 ? 20 * Math.log10(lastRms) : -60)
+
+      // 噪声门：开 = 真实门限，关 = 近乎不设限。
+      const gate = noiseGateRef.current ? 0.01 : 0.0005
+      if (lastRms < gate) {
+        if (++missCount >= 3) {
+          if (committedMidi !== -1) audioLog('tuner', 'gate closed -> note cleared', { rms: +lastRms.toFixed(5), gate })
+          committedMidi = -1
+          midiHistory.length = 0
           setResult(null)
         }
+        return
+      }
+
+      // 自适应窗长：低音弦用更长窗口（准确度），高音弦更短（速度）。
+      const windowSize = Math.min(
+        frame.length,
+        adaptiveWindowSize(handle.sampleRate, lastFreq || 82.4),
+      )
+      const minClarity = 1 - (sensitivityRef.current / 100) * 0.3
+      const detected = detectPitch(
+        frame.subarray(frame.length - windowSize),
+        handle.sampleRate,
+        minClarity,
+      )
+      if (!detected) {
+        audioLog('pitch', 'no detection', { rms: +lastRms.toFixed(5), windowSize, minClarity: +minClarity.toFixed(2) })
+        if (++missCount >= 3) {
+          committedMidi = -1
+          setResult(null)
+        }
+        return
+      }
+      missCount = 0
+      lastFreq = detected.frequency
+      audioLog('pitch', 'detected', {
+        hz: +detected.frequency.toFixed(2),
+        midi: detected.midi,
+        note: detected.note,
+        cents: detected.cents,
+        clarity: +detected.clarity.toFixed(3),
+        rms: +lastRms.toFixed(5),
+        windowSize,
+      })
+
+      // 中值滤波 + 迟滞：最近 5 帧音级的中值出现 ≥3 次才切换，抑制八度/邻音闪烁。
+      midiHistory.push(detected.midi)
+      if (midiHistory.length > 5) midiHistory.shift()
+      const sortedHist = [...midiHistory].sort((a, b) => a - b)
+      const median = sortedHist[Math.floor(sortedHist.length / 2)]
+      const prevCommitted = committedMidi
+      if (midiHistory.filter((v) => v === median).length >= 3) committedMidi = median
+      else if (committedMidi === -1) committedMidi = median
+      if (committedMidi !== prevCommitted) {
+        audioLog('tuner', 'committed note', { from: prevCommitted, to: committedMidi, history: [...midiHistory] })
+      }
+
+      if (detected.midi !== committedMidi) return
+
+      const a4Now = a4Ref.current
+      const targetsNow = targetsRef.current
+      // 泛音模式：12 品泛音高八度，先折回基频再比对。
+      const effFreq =
+        harmonicsRef.current && detected.midi >= 12
+          ? detected.frequency / 2
+          : detected.frequency
+
+      // 目标弦判定：按音分距离（±50 音分内），不再要求 MIDI 完全相等。
+      let bestIdx = -1
+      let bestCents = Infinity
+      const pool =
+        modeRef.current === 'manual'
+          ? [selectedIdxRef.current]
+          : targetsNow.map((_, i) => i)
+      for (const i of pool) {
+        const tf = midiToFrequency(targetsNow[i]) * (a4Now / 440)
+        const cents = 1200 * Math.log2(effFreq / tf)
+        if (Math.abs(cents) < Math.abs(bestCents)) {
+          bestCents = cents
+          bestIdx = i
+        }
+      }
+
+      if (bestIdx >= 0 && Math.abs(bestCents) <= 50) {
+        if (modeRef.current === 'auto') setDetectedIdx(bestIdx)
+        const targetMidi = targetsNow[bestIdx]
+        const matchKey = `${bestIdx}:${Math.round(bestCents / 5)}`
+        if (matchKey !== lastMatchLog) {
+          lastMatchLog = matchKey
+          audioLog('tuner', 'string match', {
+            stringIdx: bestIdx,
+            targetMidi,
+            targetNote: frequencyToPitch(midiToFrequency(targetMidi)).note,
+            cents: Math.round(bestCents),
+            hz: +detected.frequency.toFixed(2),
+            effHz: +effFreq.toFixed(2),
+            harmonics: harmonicsRef.current,
+            a4: a4Now,
+          })
+        }
+        setResult({
+          frequency: detected.frequency,
+          midi: targetMidi,
+          note: frequencyToPitch(midiToFrequency(targetMidi)).note,
+          cents: Math.round(bestCents),
+          clarity: detected.clarity,
+        })
+      } else {
+        // 不在任何目标弦附近：按 A4 基准校准后的十二平均律显示。
+        const midiFloat = 69 + 12 * Math.log2(detected.frequency / a4Now)
+        const midi = Math.round(midiFloat)
+        if (midi !== lastFallbackMidi) {
+          lastFallbackMidi = midi
+          audioLog('tuner', 'chromatic fallback', { midi, cents: Math.round((midiFloat - midi) * 100), a4: a4Now })
+        }
+        setResult({
+          frequency: detected.frequency,
+          midi,
+          note: frequencyToPitch(midiToFrequency(midi)).note,
+          cents: Math.round((midiFloat - midi) * 100),
+          clarity: detected.clarity,
+        })
       }
     }
     rafRef.current = requestAnimationFrame(draw)
@@ -699,9 +830,19 @@ export default function TunerPage() {
           <span className="text-zinc-500">工作台 / </span>
           <span className="font-medium text-zinc-900 dark:text-white">智能调音器</span>
         </p>
-        <span className="flex min-w-0 items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-sm whitespace-nowrap text-emerald-300">
+        <span
+          className={`flex min-w-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm whitespace-nowrap ${
+            liveRunning
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              : 'border-zinc-200 bg-white text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
+          }`}
+        >
           <Cable className="size-4 shrink-0" aria-hidden />
-          <span className="truncate">Focusrite Scarlett Solo (Input 1) · 输入电平 -12dB</span>
+          <span className="truncate">
+            {liveRunning
+              ? `${deviceLabel ?? '声卡'}${levelDb !== null ? ` · 输入电平 ${levelDb <= -60 ? '-∞' : levelDb.toFixed(0)} dB` : ''}`
+              : '未连接声卡'}
+          </span>
         </span>
         <div className="relative shrink-0">
           <button
@@ -979,7 +1120,7 @@ export default function TunerPage() {
                 aria-label="输入增幅度"
               />
             </label>
-            <span>音频延迟：3.2 ms</span>
+            <span>音频延迟：{latencyMs !== null ? `${latencyMs} ms` : '-- ms'}</span>
             <button
               type="button"
               onClick={playReferenceTone}
