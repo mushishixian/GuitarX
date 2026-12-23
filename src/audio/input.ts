@@ -1,0 +1,87 @@
+export interface AudioInputDevice {
+  deviceId: string
+  label: string
+  groupId: string
+}
+
+/**
+ * Enumerate audio input devices. Labels are empty until the browser has
+ * granted microphone permission; call this again after starting capture.
+ */
+export async function listAudioInputs(): Promise<AudioInputDevice[]> {
+  if (!navigator.mediaDevices?.enumerateDevices) return []
+  const devices = await navigator.mediaDevices.enumerateDevices()
+  return devices
+    .filter((d) => d.kind === 'audioinput')
+    .map((d) => ({ deviceId: d.deviceId, label: d.label, groupId: d.groupId }))
+}
+
+export interface GuitarInputHandle {
+  stream: MediaStream
+  context: AudioContext
+  analyser: AnalyserNode
+  sampleRate: number
+  stop: () => void
+}
+
+/**
+ * Start capturing a (line-level) guitar input into an AnalyserNode.
+ * Browser echo cancellation / noise suppression / AGC are disabled so the
+ * DI signal is not mangled. The analyser feeds a zero-gain node into the
+ * destination: inaudible, but it keeps Chrome's render graph pulling real-time
+ * frames (without it, an unconnected graph can be throttled / starved).
+ */
+export async function startGuitarInput(deviceId?: string): Promise<GuitarInputHandle> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error('当前浏览器不支持 getUserMedia（需要 localhost 或 HTTPS 页面）。')
+  }
+  // Create + resume the context synchronously in the click gesture, BEFORE
+  // awaiting getUserMedia: after a permission prompt the transient
+  // activation is gone and a late-created context starts suspended
+  // (analyser would see only zeros).
+  const context = new AudioContext()
+  await context.resume().catch(() => undefined)
+
+  let stream: MediaStream
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 1,
+      },
+    })
+  } catch (e) {
+    void context.close().catch(() => undefined)
+    throw e
+  }
+  if (context.state === 'suspended') {
+    await context.resume().catch(() => undefined)
+  }
+
+  const source = context.createMediaStreamSource(stream)
+  const analyser = context.createAnalyser()
+  analyser.fftSize = 8192
+  // Raw time-domain samples for pitch detection (no smoothing).
+  analyser.smoothingTimeConstant = 0
+  source.connect(analyser)
+  const keepAlive = context.createGain()
+  keepAlive.gain.value = 0
+  analyser.connect(keepAlive)
+  keepAlive.connect(context.destination)
+
+  let stopped = false
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    source.disconnect()
+    analyser.disconnect()
+    keepAlive.disconnect()
+    stream.getTracks().forEach((t) => t.stop())
+    void context.close().catch(() => undefined)
+  }
+
+  return { stream, context, analyser, sampleRate: context.sampleRate, stop }
+}

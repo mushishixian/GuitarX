@@ -33,7 +33,8 @@ export function frequencyToPitch(frequency: number): Omit<PitchResult, 'clarity'
   return {
     frequency,
     midi,
-    note: `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`,
+    // 负数音级取模会越界返回 undefined（如误判的 ~5Hz 噪声 -> "undefined-2"），统一归一化。
+    note: `${NOTE_NAMES[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`,
     cents: Math.round((midiFloat - midi) * 100),
   }
 }
@@ -49,7 +50,15 @@ export function detectPitch(
 ): PitchResult | null {
   if (samples.length === 0) return null
   const [frequency, clarity] = detectorFor(samples.length).findPitch(samples, sampleRate)
-  if (!frequency || frequency <= 0 || clarity < minClarity) return null
+  // 吉他频段外（噪声/轰声误判出的个位数 Hz 等）直接丢弃，不产生越界音名。
+  if (
+    !frequency ||
+    !Number.isFinite(frequency) ||
+    frequency < 55 ||
+    frequency > 2000 ||
+    clarity < minClarity
+  )
+    return null
   return { ...frequencyToPitch(frequency), clarity }
 }
 

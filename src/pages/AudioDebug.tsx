@@ -1,0 +1,474 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Cable, Play, RefreshCw, Square } from 'lucide-react'
+
+import {
+  listAudioInputs,
+  startGuitarInput,
+  type AudioInputDevice,
+  type GuitarInputHandle,
+} from '@/audio/input'
+import { detectPitch, type PitchResult } from '@/audio/pitch'
+import ThemeToggle from '@/components/ThemeToggle'
+
+const OPEN_STRINGS = [
+  { midi: 40, label: '6弦 E2' },
+  { midi: 45, label: '5弦 A2' },
+  { midi: 50, label: '4弦 D3' },
+  { midi: 55, label: '3弦 G3' },
+  { midi: 59, label: '2弦 B3' },
+  { midi: 64, label: '1弦 E4' },
+] as const
+
+const SILENCE_RMS = 0.005
+const RING_SIZE = 8192
+const WAVE_DISPLAY = 4096
+
+const panel =
+  'rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4'
+
+interface Level {
+  rms: number
+  peak: number
+  dbfs: number
+}
+
+function formatError(e: unknown): string {
+  if (e instanceof DOMException) {
+    if (e.name === 'NotAllowedError') {
+      return '浏览器未授权麦克风权限：请点浏览器地址栏左侧的图标允许麦克风，然后重试。'
+    }
+    if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') {
+      return '未找到所选音频设备：请点「刷新设备」重新枚举后重试。'
+    }
+    if (e.name === 'NotReadableError') {
+      return '设备无法读取，可能被其他程序占用：请关闭占用声卡的 DAW / 会议软件后重试。'
+    }
+  }
+  return e instanceof Error ? e.message : String(e)
+}
+
+/** Cents needle gauge, -50..+50 mapped to -75..+75 degrees. */
+function PitchGauge({ pitch }: { pitch: PitchResult | null }) {
+  const cx = 100
+  const cy = 96
+  const cents = pitch ? Math.max(-50, Math.min(50, pitch.cents)) : 0
+  const inTune = pitch !== null && Math.abs(pitch.cents) <= 6
+  const point = (value: number, r: number) => {
+    const a = (((value * 1.5 - 90) * Math.PI) / 180) as number
+    return [cx + r * Math.cos(a), cy + r * Math.sin(a)] as const
+  }
+  return (
+    <svg viewBox="0 0 200 112" className="mx-auto h-28 w-full max-w-xs" aria-hidden>
+      {Array.from({ length: 11 }, (_, i) => -50 + i * 10).map((v) => {
+        const [x1, y1] = point(v, 66)
+        const [x2, y2] = point(v, 76)
+        return (
+          <line
+            key={v}
+            x1={x1}
+            y1={y1}
+            x2={x2}
+            y2={y2}
+            stroke={v === 0 ? '#34d399' : 'var(--gauge-tick)'}
+            strokeWidth="1.5"
+          />
+        )
+      })}
+      <circle cx={cx} cy={cy} r={54} fill="var(--gauge-bg)" stroke="var(--gauge-border)" />
+      <g
+        transform={`rotate(${cents * 1.5} ${cx} ${cy})`}
+        style={{ transition: 'transform 90ms linear' }}
+      >
+        <line
+          x1={cx}
+          y1={cy}
+          x2={cx}
+          y2={cy - 62}
+          stroke={inTune ? '#34d399' : 'var(--gauge-needle)'}
+          strokeWidth="2.5"
+        />
+      </g>
+      <circle cx={cx} cy={cy} r="4" fill="var(--gauge-label)" />
+    </svg>
+  )
+}
+
+export default function AudioDebugPage() {
+  const [devices, setDevices] = useState<AudioInputDevice[]>([])
+  const [selectedId, setSelectedId] = useState('')
+  const [running, setRunning] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [level, setLevel] = useState<Level | null>(null)
+  const [pitch, setPitch] = useState<PitchResult | null>(null)
+  const [sensitivity, setSensitivity] = useState(75)
+  const [trackInfo, setTrackInfo] = useState<string | null>(null)
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const specRef = useRef<HTMLCanvasElement | null>(null)
+  const meterBarRef = useRef<HTMLDivElement | null>(null)
+  const meterTextRef = useRef<HTMLSpanElement | null>(null)
+  const handleRef = useRef<GuitarInputHandle | null>(null)
+  const frameRef = useRef<Float32Array<ArrayBuffer>>(new Float32Array(8192))
+  const freqRef = useRef<Float32Array<ArrayBuffer> | null>(null)
+  const ringRef = useRef<Float32Array>(new Float32Array(RING_SIZE))
+  const ringPosRef = useRef(0)
+  const sensitivityRef = useRef(sensitivity)
+  const rafRef = useRef(0)
+
+  const refreshDevices = useCallback(async () => {
+    try {
+      setDevices(await listAudioInputs())
+    } catch {
+      // enumerateDevices 不可用时保持空列表，由开始采集时的错误提示兜底。
+    }
+  }, [])
+
+  useEffect(() => {
+    sensitivityRef.current = sensitivity
+  }, [sensitivity])
+
+  useEffect(() => {
+    let cancelled = false
+    listAudioInputs()
+      .then((d) => {
+        if (!cancelled) setDevices(d)
+      })
+      .catch(() => {})
+    const onChange = () => void refreshDevices()
+    navigator.mediaDevices?.addEventListener?.('devicechange', onChange)
+    return () => {
+      cancelled = true
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onChange)
+      cancelAnimationFrame(rafRef.current)
+      handleRef.current?.stop()
+      handleRef.current = null
+    }
+  }, [refreshDevices])
+
+  const stopCapture = useCallback(() => {
+    cancelAnimationFrame(rafRef.current)
+    handleRef.current?.stop()
+    handleRef.current = null
+    setRunning(false)
+    setLevel(null)
+    setPitch(null)
+    if (meterBarRef.current) meterBarRef.current.style.width = '0%'
+    if (meterTextRef.current) meterTextRef.current.textContent = ''
+    ringRef.current.fill(0)
+    ringPosRef.current = 0
+    for (const ref of [canvasRef, specRef]) {
+      const c = ref.current
+      if (c) c.getContext('2d')?.clearRect(0, 0, c.width, c.height)
+    }
+  }, [])
+
+  const startCapture = useCallback(async () => {
+    setError(null)
+    stopCapture()
+    let handle: GuitarInputHandle
+    try {
+      handle = await startGuitarInput(selectedId || undefined)
+    } catch (e) {
+      setError(formatError(e))
+      return
+    }
+    handleRef.current = handle
+    setRunning(true)
+
+    const track = handle.stream.getAudioTracks()[0]
+    const settings = track?.getSettings()
+    setTrackInfo(
+      `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · 设备 ${track?.label || '未知'} · ctx ${handle.context.state}`,
+    )
+    if (settings?.deviceId) setSelectedId(settings.deviceId)
+    // 拿到权限后标签才会变成真实设备名，重新枚举刷新下拉显示。
+    void refreshDevices()
+
+    const analyser = handle.analyser
+    const frame = frameRef.current
+    if (!freqRef.current || freqRef.current.length !== analyser.frequencyBinCount) {
+      freqRef.current = new Float32Array(new ArrayBuffer(analyser.frequencyBinCount * 4))
+    }
+    const freqData = freqRef.current
+    const ring = ringRef.current
+    let lastTs = 0
+    let lastLevelAt = 0
+    let lastPitchAt = 0
+    let lastRms = 0
+
+    const sizeCanvas = (c: HTMLCanvasElement | null) => {
+      if (!c) return
+      const dpr = window.devicePixelRatio || 1
+      const w = Math.round(c.clientWidth * dpr)
+      const h = Math.round(c.clientHeight * dpr)
+      if (w > 0 && h > 0 && (c.width !== w || c.height !== h)) {
+        c.width = w
+        c.height = h
+      }
+    }
+
+    const draw = (now: number) => {
+      rafRef.current = requestAnimationFrame(draw)
+      const dtMs = lastTs === 0 ? 16 : Math.min(now - lastTs, 100)
+      lastTs = now
+      analyser.getFloatTimeDomainData(frame)
+
+      // 把分析器窗口里最新的一段追加进环形缓冲，波形随真实时间滚动。
+      const advance = Math.max(
+        1,
+        Math.min(frame.length, Math.round((dtMs / 1000) * handle.sampleRate)),
+      )
+      let pos = ringPosRef.current
+      for (let i = frame.length - advance; i < frame.length; i++) {
+        ring[pos] = frame[i] ?? 0
+        pos = (pos + 1) % RING_SIZE
+      }
+      ringPosRef.current = pos
+
+      // 逐帧电平：直接写 DOM，不走 React 状态（避免 10Hz 刷新带来的滞后感）。
+      let peak = 0
+      let sum = 0
+      for (let i = frame.length - advance; i < frame.length; i++) {
+        const v = Math.abs(frame[i] ?? 0)
+        peak = Math.max(peak, v)
+        sum += v * v
+      }
+      const rms = Math.sqrt(sum / advance)
+      lastRms = rms
+      const db = peak > 0 ? 20 * Math.log10(peak) : -60
+      const pct = Math.max(0, Math.min(100, ((db + 50) / 50) * 100))
+      if (meterBarRef.current) {
+        meterBarRef.current.style.width = `${pct.toFixed(1)}%`
+        meterBarRef.current.style.background = peak > 0.99 ? '#ef4444' : '#10b981'
+      }
+      if (meterTextRef.current && now - lastLevelAt >= 100) {
+        meterTextRef.current.textContent = `${db <= -60 ? '-∞' : db.toFixed(1)} dB`
+      }
+
+      // 数值读数仍走状态刷新（10Hz 足够看数字）。
+      if (now - lastLevelAt >= 100) {
+        lastLevelAt = now
+        setLevel({ rms, peak, dbfs: rms > 0 ? 20 * Math.log10(rms) : -Infinity })
+      }
+
+      // 滚动波形：画环形缓冲里最近 WAVE_DISPLAY 个采样。
+      const canvas = canvasRef.current
+      sizeCanvas(canvas)
+      if (canvas && canvas.width > 0) {
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height)
+          ctx.strokeStyle = 'rgba(148,163,184,0.35)'
+          ctx.lineWidth = 1
+          ctx.beginPath()
+          ctx.moveTo(0, canvas.height / 2)
+          ctx.lineTo(canvas.width, canvas.height / 2)
+          ctx.stroke()
+          ctx.strokeStyle = '#34d399'
+          ctx.lineWidth = Math.max(1, window.devicePixelRatio || 1)
+          ctx.beginPath()
+          const startIdx = (pos - WAVE_DISPLAY + RING_SIZE * 2) % RING_SIZE
+          for (let x = 0; x < canvas.width; x++) {
+            const idx = Math.floor((x / canvas.width) * WAVE_DISPLAY)
+            const v = ring[(startIdx + idx) % RING_SIZE] ?? 0
+            const y = canvas.height / 2 - v * (canvas.height / 2) * 0.95
+            if (x === 0) ctx.moveTo(x, y)
+            else ctx.lineTo(x, y)
+          }
+          ctx.stroke()
+        }
+      }
+
+      // 频谱小条：对数分布，纯视觉反馈。
+      const spec = specRef.current
+      sizeCanvas(spec)
+      if (spec && spec.width > 0) {
+        const ctx = spec.getContext('2d')
+        if (ctx) {
+          analyser.getFloatFrequencyData(freqData)
+          ctx.clearRect(0, 0, spec.width, spec.height)
+          const bars = 48
+          const w = spec.width / bars
+          for (let b = 0; b < bars; b++) {
+            const lo = Math.floor(Math.pow(b + 1, 1.6) * 2)
+            const hi = Math.max(lo + 1, Math.floor(Math.pow(b + 2, 1.6) * 2))
+            let m = -Infinity
+            for (let i = lo; i < hi && i < freqData.length; i++) {
+              m = Math.max(m, freqData[i] ?? -Infinity)
+            }
+            const hFrac = Math.max(0, Math.min(1, (m + 100) / 70))
+            const bh = hFrac * spec.height
+            ctx.fillStyle = '#8b5cf6'
+            ctx.fillRect(b * w + 1, spec.height - bh, Math.max(1, w - 2), bh)
+          }
+        }
+      }
+
+      if (now - lastPitchAt >= 60) {
+        lastPitchAt = now
+        if (lastRms < SILENCE_RMS) {
+          setPitch(null)
+          return
+        }
+        const minClarity = 1 - (sensitivityRef.current / 100) * 0.3
+        setPitch(detectPitch(frame.slice(), handle.sampleRate, minClarity))
+      }
+    }
+    rafRef.current = requestAnimationFrame(draw)
+  }, [selectedId, refreshDevices, stopCapture])
+
+  const nearestString = pitch
+    ? (OPEN_STRINGS.find((s) => s.midi === pitch.midi)?.label ?? '—（非空弦音）')
+    : '—'
+  const clipped = (level?.peak ?? 0) > 0.99
+
+  return (
+    <>
+      <header className="flex flex-wrap items-center gap-3 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800 lg:px-6">
+        <p className="text-sm">
+          <span className="text-zinc-500">工作台 / </span>
+          <span className="font-medium text-zinc-900 dark:text-white">声卡调试</span>
+        </p>
+        <span className="ml-auto flex items-center gap-2">
+          <span
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm ${
+              running
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
+                : 'border-zinc-200 bg-white text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
+            }`}
+          >
+            <Cable className="size-4" aria-hidden />
+            {running ? '采集中' : '未启动'}
+          </span>
+          <ThemeToggle />
+        </span>
+      </header>
+
+      <main className="grid min-h-0 flex-1 gap-3 overflow-y-auto p-4 lg:p-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="flex min-h-0 flex-col gap-3">
+          <section className={panel}>
+            <h2 className="font-semibold">设备与采集</h2>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <select
+                value={selectedId}
+                disabled={running}
+                onChange={(e) => setSelectedId(e.target.value)}
+                aria-label="音频输入设备"
+                className="min-w-56 flex-1 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-900 disabled:opacity-50"
+              >
+                <option value="">默认音频输入设备</option>
+                {devices.map((d, i) => (
+                  <option key={`${d.deviceId}-${i}`} value={d.deviceId}>
+                    {d.label || `音频输入 ${i + 1}`}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void refreshDevices()}
+                className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+              >
+                <RefreshCw className="size-4" aria-hidden />
+                刷新设备
+              </button>
+              {running ? (
+                <button
+                  type="button"
+                  onClick={stopCapture}
+                  className="flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500"
+                >
+                  <Square className="size-4" aria-hidden />
+                  停止
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void startCapture()}
+                  className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-500"
+                >
+                  <Play className="size-4" aria-hidden />
+                  开始采集
+                </button>
+              )}
+            </div>
+            {trackInfo && running && (
+              <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">{trackInfo}</p>
+            )}
+            {error && (
+              <p className="mt-2 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-500">
+                {error}
+              </p>
+            )}
+            <label className="mt-3 flex items-center gap-3 text-sm">
+              <span className="shrink-0 text-zinc-600 dark:text-zinc-300">
+                灵敏度（降低清晰度门槛） {sensitivity}%
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={sensitivity}
+                onChange={(e) => setSensitivity(Number(e.target.value))}
+                aria-label="灵敏度"
+                className="w-full accent-violet-500"
+              />
+            </label>
+          </section>
+
+          <section className={`${panel} flex min-h-0 flex-1 flex-col`}>
+            <div className="flex items-center gap-3">
+              <h2 className="font-semibold">实时波形与频谱</h2>
+              <span ref={meterTextRef} className="ml-auto text-sm font-medium text-zinc-600 dark:text-zinc-300" />
+              {clipped && (
+                <span className="rounded-md bg-red-500/15 px-2 py-0.5 text-xs font-semibold text-red-500">
+                  CLIP 爆音
+                </span>
+              )}
+            </div>
+            <canvas ref={canvasRef} className="mt-3 h-44 w-full rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950/60" aria-label="实时输入波形" />
+            <canvas ref={specRef} className="mt-2 h-20 w-full rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950/60" aria-label="实时频谱" />
+            <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+              <div ref={meterBarRef} className="h-full rounded-full bg-emerald-500" style={{ width: '0%' }} />
+            </div>
+            <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
+              {level
+                ? `RMS ${level.rms.toFixed(4)} · 峰值 ${level.peak.toFixed(3)} · ${Number.isFinite(level.dbfs) ? level.dbfs.toFixed(1) : '-∞'} dBFS${running ? '' : ' · 等待启动'}`
+                : '尚未采集：点「开始采集」后拨弦，这里应能看到波形和电平。'}
+            </p>
+          </section>
+        </div>
+
+        <div className="flex min-h-0 flex-col gap-3">
+          <section className={panel}>
+            <h2 className="font-semibold">音高读数</h2>
+            <PitchGauge pitch={pitch} />
+            <p className="mt-1 text-center text-5xl font-bold text-zinc-900 dark:text-white">
+              {pitch ? pitch.note : '--'}
+            </p>
+            <p className="mt-2 text-center text-sm text-zinc-600 dark:text-zinc-300">
+              {pitch
+                ? `${pitch.frequency.toFixed(2)} Hz · ${pitch.cents > 0 ? '+' : ''}${pitch.cents} 音分 · clarity ${pitch.clarity.toFixed(2)}`
+                : '等待拨弦…（电平太低时先调声卡增益）'}
+            </p>
+            <p className="mt-1 text-center text-sm">
+              <span className="text-zinc-500 dark:text-zinc-400">最接近的空弦：</span>
+              <span className="text-emerald-600 dark:text-emerald-300">{nearestString}</span>
+            </p>
+          </section>
+
+          <section className={panel}>
+            <h2 className="font-semibold">硬件检查清单</h2>
+            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-zinc-600 dark:text-zinc-300">
+              <li>Windows「设置 → 声音 → 输入」已选外置声卡，拨弦时系统电平条在动。</li>
+              <li>吉他接声卡 Hi-Z / INST 输入（电吉他开 INST），48V 幻象电源关闭。</li>
+              <li>增益调到峰值约 −12 dB：电平以绿为主、偶尔到黄，不要出现 CLIP。</li>
+              <li>若波形不动：多半是接错声道（吉他只在单声道）或选错设备，点「刷新设备」换一个再试。</li>
+              <li>关闭占用声卡的 DAW / 会议软件，避免设备被独占。</li>
+              <li>调试用浏览器（Chrome/Edge）打开 http://localhost:1420，不要用 Tauri 窗口测首版。</li>
+            </ul>
+          </section>
+        </div>
+      </main>
+    </>
+  )
+}

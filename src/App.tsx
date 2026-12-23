@@ -24,6 +24,7 @@ import {
 
 import ThemeToggle from '@/components/ThemeToggle'
 import ArrangerPage from '@/pages/Arranger'
+import AudioDebugPage from '@/pages/AudioDebug'
 import BeginnerPage from '@/pages/Beginner'
 import Metronome from '@/components/Metronome'
 import TunerPage from '@/pages/Tuner'
@@ -221,7 +222,7 @@ const quickTools = [
 ]
 
 export default function App() {
-  const [view, setView] = useState<'home' | 'tuner' | 'beginner' | 'arranger'>('home')
+  const [view, setView] = useState<'home' | 'tuner' | 'beginner' | 'arranger' | 'debug'>('tuner')
   return (
     <div className="h-svh overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       <div className="flex h-full">
@@ -266,6 +267,13 @@ export default function App() {
               active={view === 'arranger'}
               onClick={() => setView('arranger')}
             />
+            <NavItem
+              icon={AudioWaveform}
+              label="声卡调试"
+              en="Audio Debug"
+              active={view === 'debug'}
+              onClick={() => setView('debug')}
+            />
             <NavItem icon={Library} label="和弦与音阶库" en="Chords & Scales" />
             <NavItem icon={Disc3} label="AI 伴奏练习" en="AI Backing Tracks" />
             <NavItem icon={ChartColumn} label="练习统计" en="Analytics" />
@@ -291,6 +299,8 @@ export default function App() {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
           {view === 'tuner' ? (
             <TunerPage />
+          ) : view === 'debug' ? (
+            <AudioDebugPage />
           ) : view === 'beginner' ? (
             <BeginnerPage />
           ) : view === 'arranger' ? (

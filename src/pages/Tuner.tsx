@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AudioLines,
   Bell,
@@ -8,13 +8,20 @@ import {
   ChevronDown,
   CircleUserRound,
   Flame,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Timer,
   Volume2,
 } from 'lucide-react'
 
-import { analyzeTone, frequencyToPitch, type PitchResult, type ToneAnalysis } from '@/audio/pitch'
+import {
+  listAudioInputs,
+  startGuitarInput,
+  type AudioInputDevice,
+  type GuitarInputHandle,
+} from '@/audio/input'
+import { analyzeTone, detectPitch, frequencyToPitch, type PitchResult, type ToneAnalysis } from '@/audio/pitch'
 import { playFrequency } from '@/audio/playback'
 import { midiToFrequency, pluckTone } from '@/audio/synth'
 import ThemeToggle from '@/components/ThemeToggle'
@@ -46,10 +53,31 @@ function TunerGauge({ result }: { result: Omit<PitchResult, 'clarity'> | null })
   const cx = 200
   const cy = 205
   const point = (value: number, r: number) => {
-    const a = ((value * 1.5 - 90) * Math.PI) / 180
+    const a = ((value * 2.2 - 90) * Math.PI) / 180
     return [cx + r * Math.cos(a), cy + r * Math.sin(a)] as const
   }
-  const cents = result ? Math.max(-50, Math.min(50, result.cents)) : 0
+  const targetCents = result ? Math.max(-50, Math.min(50, result.cents)) : 0
+  // 平滑指针：向目标音分逐帧逼近，移动看得见、不跳变。
+  const [cents, setCents] = useState(0)
+  const centsRef = useRef(0)
+  useEffect(() => {
+    let raf = 0
+    const tick = () => {
+      const diff = targetCents - centsRef.current
+      if (Math.abs(diff) < 0.05) {
+        if (centsRef.current !== targetCents) {
+          centsRef.current = targetCents
+          setCents(targetCents)
+        }
+        return
+      }
+      centsRef.current += diff * 0.18
+      setCents(centsRef.current)
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [targetCents])
   const inTune = result !== null && Math.abs(result.cents) <= 6
   const status = !result
     ? '等待输入'
@@ -85,17 +113,17 @@ function TunerGauge({ result }: { result: Omit<PitchResult, 'clarity'> | null })
         )
       })}
       <circle cx={cx} cy={cy} r={94} fill="var(--gauge-bg)" stroke="var(--gauge-border)" />
-      <g transform={`rotate(${cents * 1.5} ${cx} ${cy})`}>
+      <g transform={`rotate(${cents * 2.2} ${cx} ${cy})`}>
         <line
           x1={cx}
           y1={cy}
           x2={cx}
-          y2={cy - 138}
+          y2={cy - 150}
           stroke={inTune ? '#34d399' : 'var(--gauge-needle)'}
-          strokeWidth="3"
+          strokeWidth="3.5"
         />
         <polygon
-          points={`${cx - 6},${cy - 132} ${cx + 6},${cy - 132} ${cx},${cy - 144}`}
+          points={`${cx - 7},${cy - 142} ${cx + 7},${cy - 142} ${cx},${cy - 156}`}
           fill={inTune ? '#34d399' : 'var(--gauge-needle)'}
         />
       </g>
@@ -167,6 +195,85 @@ function InputWaveform({
         />
       ))}
     </div>
+  )
+}
+
+function formatInputError(e: unknown): string {
+  if (e instanceof DOMException) {
+    if (e.name === 'NotAllowedError') return '浏览器未授权麦克风权限：请点地址栏图标允许后重试。'
+    if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return '未找到所选音频设备，请刷新设备后重试。'
+    if (e.name === 'NotReadableError') return '设备被其他程序占用，请关闭占用声卡的程序后重试。'
+  }
+  return e instanceof Error ? e.message : String(e)
+}
+
+/** Scrolling live waveform drawn straight from the ring buffer every frame. */
+function LiveWaveform({
+  ring,
+  ringPos,
+}: {
+  ring: Float32Array
+  ringPos: { current: number }
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+
+  useEffect(() => {
+    let raf = 0
+    const draw = () => {
+      raf = requestAnimationFrame(draw)
+      const canvas = canvasRef.current
+      if (!canvas) return
+      const dpr = window.devicePixelRatio || 1
+      const w = Math.round(canvas.clientWidth * dpr)
+      const h = Math.round(canvas.clientHeight * dpr)
+      if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
+        canvas.width = w
+        canvas.height = h
+      }
+      const ctx = canvas.getContext('2d')
+      if (!ctx || canvas.width === 0) return
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      ctx.strokeStyle = 'rgba(148,163,184,0.35)'
+      ctx.lineWidth = 1
+      for (const fy of [0.25, 0.5, 0.75]) {
+        ctx.beginPath()
+        ctx.moveTo(0, canvas.height * fy)
+        ctx.lineTo(canvas.width, canvas.height * fy)
+        ctx.stroke()
+      }
+      const display = 4096
+      const startIdx = (ringPos.current - display + ring.length * 2) % ring.length
+      const trace = () => {
+        ctx.beginPath()
+        for (let x = 0; x < canvas.width; x++) {
+          const idx = Math.floor((x / canvas.width) * display)
+          const raw = ring[(startIdx + idx) % ring.length] ?? 0
+          // 显示增益 x2.2 并限幅：真实峰值约 0.3 时占满大半个波形高度。
+          const v = Math.max(-1, Math.min(1, raw * 2.2))
+          const y = canvas.height / 2 - v * (canvas.height / 2) * 0.95
+          if (x === 0) ctx.moveTo(x, y)
+          else ctx.lineTo(x, y)
+        }
+      }
+      ctx.strokeStyle = 'rgba(52,211,153,0.18)'
+      ctx.lineWidth = Math.max(4, dpr * 5)
+      trace()
+      ctx.stroke()
+      ctx.strokeStyle = '#34d399'
+      ctx.lineWidth = Math.max(2, dpr * 2)
+      trace()
+      ctx.stroke()
+    }
+    raf = requestAnimationFrame(draw)
+    return () => cancelAnimationFrame(raf)
+  }, [ring, ringPos])
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="mt-2 h-44 w-full rounded-lg border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950/60"
+      aria-label="实时输入波形"
+    />
   )
 }
 
@@ -307,7 +414,7 @@ export default function TunerPage() {
   const [mode, setMode] = useState<'auto' | 'manual'>('auto')
   const [selectedIdx, setSelectedIdx] = useState(0)
   const [detectedIdx, setDetectedIdx] = useState(0)
-  const [result, setResult] = useState<ToneAnalysis | null>(null)
+  const [result, setResult] = useState<ToneAnalysis | PitchResult | null>(null)
   const [samples, setSamples] = useState<Float32Array | null>(null)
   const [sensitivity, setSensitivity] = useState(75)
   const [noiseGate, setNoiseGate] = useState(true)
@@ -320,6 +427,174 @@ export default function TunerPage() {
   const [presetOpen, setPresetOpen] = useState(false)
   const [bpBusy, setBpBusy] = useState(false)
   const [bpResult, setBpResult] = useState<string | null>(null)
+  const [source, setSource] = useState<'mock' | 'real'>('real')
+  const [devices, setDevices] = useState<AudioInputDevice[]>([])
+  const [deviceId, setDeviceId] = useState('')
+  const [liveRunning, setLiveRunning] = useState(false)
+  const [liveError, setLiveError] = useState<string | null>(null)
+  const [trackInfo, setTrackInfo] = useState<string | null>(null)
+  const handleRef = useRef<GuitarInputHandle | null>(null)
+  const ctxResumeRef = useRef<(() => void) | null>(null)
+  const frameRef = useRef<Float32Array<ArrayBuffer>>(new Float32Array(8192))
+  const ringRef = useRef<Float32Array>(new Float32Array(8192))
+  const ringPosRef = useRef(0)
+  const rafRef = useRef(0)
+  const sensitivityRef = useRef(sensitivity)
+  const modeRef = useRef(mode)
+  const selectedIdxRef = useRef(selectedIdx)
+  const targetsRef = useRef<number[]>([])
+
+  useEffect(() => {
+    sensitivityRef.current = sensitivity
+    modeRef.current = mode
+    selectedIdxRef.current = selectedIdx
+    targetsRef.current = [...targets]
+  })
+
+  useEffect(() => {
+    let cancelled = false
+    listAudioInputs()
+      .then((d) => {
+        if (!cancelled) setDevices(d)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(rafRef.current)
+      handleRef.current?.stop()
+      handleRef.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const refreshDevicesList = useCallback(async () => {
+    try {
+      setDevices(await listAudioInputs())
+    } catch {
+      // 保持列表不变，开始采集时的错误提示兜底。
+    }
+  }, [])
+
+  const stopLive = useCallback(() => {
+    cancelAnimationFrame(rafRef.current)
+    if (ctxResumeRef.current) {
+      window.removeEventListener('pointerdown', ctxResumeRef.current)
+      window.removeEventListener('keydown', ctxResumeRef.current)
+      ctxResumeRef.current = null
+    }
+    handleRef.current?.stop()
+    handleRef.current = null
+    setLiveRunning(false)
+    setTrackInfo(null)
+    ringRef.current.fill(0)
+    ringPosRef.current = 0
+  }, [])
+
+  const startLive = useCallback(async () => {
+    setLiveError(null)
+    stopLive()
+    let handle: GuitarInputHandle
+    try {
+      handle = await startGuitarInput(deviceId || undefined)
+    } catch (e) {
+      setLiveError(formatInputError(e))
+      return
+    }
+    handleRef.current = handle
+    setLiveRunning(true)
+    const track = handle.stream.getAudioTracks()[0]
+    const settings = track?.getSettings()
+    setTrackInfo(
+      `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · ${track?.label || '未知设备'} · ctx ${handle.context.state}`,
+    )
+    if (settings?.deviceId) setDeviceId(settings.deviceId)
+    void refreshDevicesList()
+
+    // 自动启动时上下文可能被浏览器暂停：页面任意点击/按键时唤醒一次。
+    const resumeCtx = () => {
+      void handle.context.resume().catch(() => undefined)
+    }
+    ctxResumeRef.current = resumeCtx
+    window.addEventListener('pointerdown', resumeCtx)
+    window.addEventListener('keydown', resumeCtx)
+    resumeCtx()
+
+    const analyser = handle.analyser
+    const frame = frameRef.current
+    const ring = ringRef.current
+    let lastTs = 0
+    let lastPitchAt = 0
+    let lastRms = 0
+    let lastCtxState = handle.context.state
+    let lastResumeAt = 0
+
+    const draw = (now: number) => {
+      rafRef.current = requestAnimationFrame(draw)
+      const dtMs = lastTs === 0 ? 16 : Math.min(now - lastTs, 100)
+      lastTs = now
+      analyser.getFloatTimeDomainData(frame)
+      if (handle.context.state !== lastCtxState) {
+        lastCtxState = handle.context.state
+        setTrackInfo(
+          `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · ${track?.label || '未知设备'} · ctx ${lastCtxState}`,
+        )
+      }
+      if (handle.context.state === 'suspended' && now - lastResumeAt > 1000) {
+        lastResumeAt = now
+        void handle.context.resume().catch(() => undefined)
+      }
+      const advance = Math.max(
+        1,
+        Math.min(frame.length, Math.round((dtMs / 1000) * handle.sampleRate)),
+      )
+      let pos = ringPosRef.current
+      let sum = 0
+      for (let i = frame.length - advance; i < frame.length; i++) {
+        const v = frame[i] ?? 0
+        ring[pos] = v
+        pos = (pos + 1) % ring.length
+        sum += v * v
+      }
+      ringPosRef.current = pos
+      lastRms = Math.sqrt(sum / advance)
+      if (now - lastPitchAt >= 60) {
+        lastPitchAt = now
+        if (lastRms < 0.005) {
+          setResult(null)
+          return
+        }
+        const minClarity = 1 - (sensitivityRef.current / 100) * 0.3
+        const detected = detectPitch(frame.slice(), handle.sampleRate, minClarity)
+        if (detected) {
+          setResult(detected)
+          if (modeRef.current === 'auto') {
+            const targetsNow = targetsRef.current
+            let best = 0
+            let bestDist = Infinity
+            targetsNow.forEach((t, i) => {
+              const d = Math.abs(detected.midi - t)
+              if (d < bestDist) {
+                bestDist = d
+                best = i
+              }
+            })
+            if (bestDist <= 1) setDetectedIdx(best)
+          }
+        } else {
+          setResult(null)
+        }
+      }
+    }
+    rafRef.current = requestAnimationFrame(draw)
+  }, [deviceId, refreshDevicesList, stopLive])
+
+  // 进调音器页默认接真实声卡并自动开始监听（模拟只作切换备选）。
+  const autoStartedRef = useRef(false)
+  useEffect(() => {
+    if (autoStartedRef.current) return
+    autoStartedRef.current = true
+    void startLive()
+  }, [startLive])
 
   const targets = presetIdx === null ? STRINGS.map((s) => s.midi) : PRESETS[presetIdx].targets
   const activeIdx = mode === 'manual' ? selectedIdx : detectedIdx
@@ -330,6 +605,7 @@ export default function TunerPage() {
   // a real sound-card line input will use. Higher sensitivity lowers the
   // clarity threshold.
   useEffect(() => {
+    if (source !== 'mock') return
     let step = 0
     const minClarity = 1 - (sensitivity / 100) * 0.3
     const run = () => {
@@ -347,7 +623,7 @@ export default function TunerPage() {
     const timer = setInterval(run, CYCLE_MS)
     return () => clearInterval(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, selectedIdx, presetIdx, sensitivity])
+  }, [mode, selectedIdx, presetIdx, sensitivity, source])
 
   const playReferenceTone = () => {
     playFrequency(targetFreq(activeIdx), 1.2)
@@ -558,7 +834,86 @@ export default function TunerPage() {
             ))}
           </div>
 
-          <InputWaveform samples={samples} gain={gain} />
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+            <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5 text-sm dark:border-zinc-800 dark:bg-zinc-900">
+              <button
+                type="button"
+                onClick={() => {
+                  stopLive()
+                  setSource('mock')
+                }}
+                className={`rounded-md px-2.5 py-1 ${source === 'mock' ? 'bg-zinc-300 font-medium text-zinc-900 dark:bg-zinc-700 dark:text-white' : 'text-zinc-500 dark:text-zinc-400'}`}
+              >
+                模拟输入
+              </button>
+              <button
+                type="button"
+                onClick={() => setSource('real')}
+                className={`rounded-md px-2.5 py-1 ${source === 'real' ? 'bg-zinc-300 font-medium text-zinc-900 dark:bg-zinc-700 dark:text-white' : 'text-zinc-500 dark:text-zinc-400'}`}
+              >
+                声卡输入
+              </button>
+            </div>
+            <select
+              value={deviceId}
+              disabled={source !== 'real' || liveRunning}
+              onChange={(e) => setDeviceId(e.target.value)}
+              aria-label="音频输入设备"
+              className="min-w-44 flex-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-sm dark:border-zinc-800 dark:bg-zinc-900 disabled:opacity-50"
+            >
+              <option value="">默认音频输入设备</option>
+              {devices.map((d, i) => (
+                <option key={`${d.deviceId}-${i}`} value={d.deviceId}>
+                  {d.label || `音频输入 ${i + 1}`}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => void refreshDevicesList()}
+              disabled={source !== 'real'}
+              className="flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-sm hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+            >
+              <RefreshCw className="size-3.5" aria-hidden />
+              刷新设备
+            </button>
+            {liveRunning ? (
+              <button
+                type="button"
+                onClick={stopLive}
+                className="rounded-lg bg-red-600 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-red-500"
+              >
+                停止监听
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void startLive()}
+                disabled={source !== 'real'}
+                className="rounded-lg bg-violet-600 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-50"
+              >
+                开始监听（声卡）
+              </button>
+            )}
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">
+              {liveRunning
+                ? (trackInfo ?? '采集中…')
+                : source === 'real'
+                  ? '选声卡设备后点开始监听，拨弦看指针和波形'
+                  : '模拟模式：合成音演示，点「声卡输入」接真实吉他'}
+            </span>
+          </div>
+          {liveError && (
+            <p className="mt-2 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-500">
+              {liveError}
+            </p>
+          )}
+
+          {source === 'real' ? (
+            <LiveWaveform ring={ringRef.current} ringPos={ringPosRef} />
+          ) : (
+            <InputWaveform samples={samples} gain={gain} />
+          )}
 
           <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <button
