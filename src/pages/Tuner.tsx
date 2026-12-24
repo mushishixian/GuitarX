@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AudioLines,
   Bell,
-  Cable,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -424,6 +423,7 @@ export default function TunerPage() {
   const [a4Open, setA4Open] = useState(false)
   const [presetIdx, setPresetIdx] = useState<number | null>(null)
   const [presetOpen, setPresetOpen] = useState(false)
+  const [headerPresetOpen, setHeaderPresetOpen] = useState(false)
   const [bpBusy, setBpBusy] = useState(false)
   const [bpResult, setBpResult] = useState<string | null>(null)
   const [source, setSource] = useState<'mock' | 'real'>('real')
@@ -431,6 +431,7 @@ export default function TunerPage() {
   const [deviceId, setDeviceId] = useState('')
   const [liveRunning, setLiveRunning] = useState(false)
   const [liveError, setLiveError] = useState<string | null>(null)
+  const [trackEnded, setTrackEnded] = useState(false)
   const [trackInfo, setTrackInfo] = useState<string | null>(null)
   const [levelDb, setLevelDb] = useState<number | null>(null)
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
@@ -445,6 +446,7 @@ export default function TunerPage() {
   const modeRef = useRef(mode)
   const selectedIdxRef = useRef(selectedIdx)
   const targetsRef = useRef<number[]>([])
+  const detectedIdxRef = useRef(0)
   const noiseGateRef = useRef(noiseGate)
   const harmonicsRef = useRef(harmonics)
   const a4Ref = useRef(a4)
@@ -454,6 +456,7 @@ export default function TunerPage() {
     modeRef.current = mode
     selectedIdxRef.current = selectedIdx
     targetsRef.current = [...targets]
+    detectedIdxRef.current = detectedIdx
     noiseGateRef.current = noiseGate
     harmonicsRef.current = harmonics
     a4Ref.current = a4
@@ -494,6 +497,8 @@ export default function TunerPage() {
     handleRef.current?.stop()
     handleRef.current = null
     setLiveRunning(false)
+    setLiveError(null)
+    setTrackEnded(false)
     setTrackInfo(null)
     setLevelDb(null)
     setLatencyMs(null)
@@ -509,15 +514,38 @@ export default function TunerPage() {
     try {
       handle = await startGuitarInput(deviceId || undefined)
     } catch (e) {
-      setLiveError(formatInputError(e))
-      return
+      // 选中的设备被拔掉/换了（deviceId 失效）：清空选择后用默认设备重试一次。
+      const gone =
+        e instanceof DOMException &&
+        (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')
+      if (deviceId && gone) {
+        setDeviceId('')
+        try {
+          handle = await startGuitarInput(undefined)
+        } catch (e2) {
+          setLiveError(formatInputError(e2))
+          return
+        }
+      } else {
+        setLiveError(formatInputError(e))
+        return
+      }
     }
     handleRef.current = handle
     setLiveRunning(true)
+    setTrackEnded(false)
     const track = handle.stream.getAudioTracks()[0]
     const settings = track?.getSettings()
+    if (track) {
+      track.onended = () => {
+        audioLog('input', 'track ended (device unplugged?)')
+        setTrackEnded(true)
+      }
+    }
+    const ctxHint = (state: AudioContextState) =>
+      state === 'running' ? 'running' : `${state}（点一下页面唤醒）`
     setTrackInfo(
-      `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · ${track?.label || '未知设备'} · ctx ${handle.context.state}`,
+      `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · ${track?.label || '未知设备'} · ctx ${ctxHint(handle.context.state)}`,
     )
     if (settings?.deviceId) setDeviceId(settings.deviceId)
     setLatencyMs(Math.round(handle.context.baseLatency * 1000))
@@ -545,7 +573,6 @@ export default function TunerPage() {
     let committedMidi = -1
     let missCount = 0
     let lastMatchLog = ''
-    let lastFallbackMidi = -1
     const midiHistory: number[] = []
     audioLog('tuner', 'startLive', {
       sampleRate: handle.sampleRate,
@@ -567,7 +594,7 @@ export default function TunerPage() {
         lastCtxState = handle.context.state
         audioLog('input', 'ctx state changed', { state: lastCtxState })
         setTrackInfo(
-          `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · ${track?.label || '未知设备'} · ctx ${lastCtxState}`,
+          `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · ${track?.label || '未知设备'} · ctx ${ctxHint(lastCtxState)}`,
         )
       }
       if (handle.context.state === 'suspended' && now - lastResumeAt > 1000) {
@@ -659,65 +686,73 @@ export default function TunerPage() {
           ? detected.frequency / 2
           : detected.frequency
 
-      // 目标弦判定：按音分距离（±50 音分内），不再要求 MIDI 完全相等。
-      let bestIdx = -1
-      let bestCents = Infinity
-      const pool =
-        modeRef.current === 'manual'
-          ? [selectedIdxRef.current]
-          : targetsNow.map((_, i) => i)
-      for (const i of pool) {
+      // 自动切换目标弦：只有进入某根弦 ±50 音分内才切换，避免弹别的音时乱跳。
+      let nearestIdx = -1
+      let nearestCents = Infinity
+      for (let i = 0; i < targetsNow.length; i++) {
         const tf = midiToFrequency(targetsNow[i]) * (a4Now / 440)
-        const cents = 1200 * Math.log2(effFreq / tf)
-        if (Math.abs(cents) < Math.abs(bestCents)) {
-          bestCents = cents
-          bestIdx = i
+        const c = 1200 * Math.log2(effFreq / tf)
+        if (Math.abs(c) < Math.abs(nearestCents)) {
+          nearestCents = c
+          nearestIdx = i
         }
+      }
+      if (modeRef.current === 'auto' && nearestIdx >= 0 && Math.abs(nearestCents) <= 50) {
+        detectedIdxRef.current = nearestIdx
+        setDetectedIdx(nearestIdx)
       }
 
-      if (bestIdx >= 0 && Math.abs(bestCents) <= 50) {
-        if (modeRef.current === 'auto') setDetectedIdx(bestIdx)
-        const targetMidi = targetsNow[bestIdx]
-        const matchKey = `${bestIdx}:${Math.round(bestCents / 5)}`
-        if (matchKey !== lastMatchLog) {
-          lastMatchLog = matchKey
-          audioLog('tuner', 'string match', {
-            stringIdx: bestIdx,
-            targetMidi,
-            targetNote: frequencyToPitch(midiToFrequency(targetMidi)).note,
-            cents: Math.round(bestCents),
-            hz: +detected.frequency.toFixed(2),
-            effHz: +effFreq.toFixed(2),
-            harmonics: harmonicsRef.current,
-            a4: a4Now,
-          })
-        }
-        setResult({
-          frequency: detected.frequency,
-          midi: targetMidi,
-          note: frequencyToPitch(midiToFrequency(targetMidi)).note,
-          cents: Math.round(bestCents),
-          clarity: detected.clarity,
-        })
-      } else {
-        // 不在任何目标弦附近：按 A4 基准校准后的十二平均律显示。
-        const midiFloat = 69 + 12 * Math.log2(detected.frequency / a4Now)
-        const midi = Math.round(midiFloat)
-        if (midi !== lastFallbackMidi) {
-          lastFallbackMidi = midi
-          audioLog('tuner', 'chromatic fallback', { midi, cents: Math.round((midiFloat - midi) * 100), a4: a4Now })
-        }
-        setResult({
-          frequency: detected.frequency,
-          midi,
-          note: frequencyToPitch(midiToFrequency(midi)).note,
-          cents: Math.round((midiFloat - midi) * 100),
-          clarity: detected.clarity,
+      // 指针永远相对“当前目标弦”判定：手动 = 选中弦，自动 = 最近匹配到的弦。
+      const activeIdx = modeRef.current === 'manual' ? selectedIdxRef.current : detectedIdxRef.current
+      const targetMidi = targetsNow[activeIdx]
+      const targetHz = midiToFrequency(targetMidi) * (a4Now / 440)
+      const cents = 1200 * Math.log2(effFreq / targetHz)
+
+      const matchKey = `${activeIdx}:${Math.round(cents / 5)}`
+      if (matchKey !== lastMatchLog) {
+        lastMatchLog = matchKey
+        audioLog('tuner', 'needle', {
+          stringIdx: activeIdx,
+          targetMidi,
+          targetNote: frequencyToPitch(midiToFrequency(targetMidi)).note,
+          targetHz: +targetHz.toFixed(2),
+          cents: Math.round(cents),
+          inTune: Math.abs(cents) <= 6,
+          hz: +detected.frequency.toFixed(2),
+          effHz: +effFreq.toFixed(2),
+          nearestIdx,
+          nearestCents: Math.round(nearestCents),
+          harmonics: harmonicsRef.current,
+          a4: a4Now,
         })
       }
+
+      setResult({
+        frequency: detected.frequency,
+        midi: targetMidi,
+        note: frequencyToPitch(midiToFrequency(targetMidi)).note,
+        cents: Math.round(cents),
+        clarity: detected.clarity,
+      })
     }
     rafRef.current = requestAnimationFrame(draw)
   }, [deviceId, refreshDevicesList, stopLive])
+
+  // 麦克风拔插时刷新设备列表；若当前流已断（被拔掉）自动重连默认设备。
+  useEffect(() => {
+    if (source !== 'real') return
+    const onDeviceChange = () => {
+      audioLog('input', 'devicechange')
+      void refreshDevicesList()
+      const track = handleRef.current?.stream.getAudioTracks()[0]
+      if (!track || track.readyState === 'ended') {
+        setTrackEnded(false)
+        void startLive()
+      }
+    }
+    navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange)
+    return () => navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange)
+  }, [source, refreshDevicesList, startLive])
 
   // 进调音器页默认接真实声卡并自动开始监听（模拟只作切换备选）。
   const autoStartedRef = useRef(false)
@@ -825,23 +860,40 @@ export default function TunerPage() {
 
   return (
     <>
-      <header className="flex flex-nowrap items-center gap-2 overflow-hidden border-b border-zinc-200 px-4 py-3 dark:border-zinc-800 lg:px-6">
+      <header className="relative z-30 flex flex-nowrap items-center gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800 lg:px-6">
         <p className="shrink-0 whitespace-nowrap text-sm">
           <span className="text-zinc-500">工作台 / </span>
           <span className="font-medium text-zinc-900 dark:text-white">智能调音器</span>
         </p>
         <span
           className={`flex min-w-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm whitespace-nowrap ${
-            liveRunning
-              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-              : 'border-zinc-200 bg-white text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
+            liveError || trackEnded
+              ? 'border-red-500/40 bg-red-500/10 text-red-400'
+              : liveRunning
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-zinc-200 bg-white text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
           }`}
         >
-          <Cable className="size-4 shrink-0" aria-hidden />
+          <span
+            className={`size-2 shrink-0 rounded-full ${
+              liveError || trackEnded
+                ? 'bg-red-500'
+                : liveRunning
+                  ? 'bg-emerald-400'
+                  : 'bg-zinc-400'
+            }`}
+            aria-hidden
+          />
           <span className="truncate">
-            {liveRunning
-              ? `${deviceLabel ?? '声卡'}${levelDb !== null ? ` · 输入电平 ${levelDb <= -60 ? '-∞' : levelDb.toFixed(0)} dB` : ''}`
-              : '未连接声卡'}
+            {liveError
+              ? `麦克风异常：${liveError}`
+              : trackEnded
+                ? '麦克风已断开（检查 USB 线）'
+                : liveRunning
+                  ? `麦克风在线 · ${deviceLabel ?? '声卡'}${levelDb !== null ? ` · 电平 ${levelDb <= -60 ? '-∞' : levelDb.toFixed(0)} dB` : ''}`
+                  : devices.length === 0
+                    ? '未检测到录音设备'
+                    : '麦克风未连接'}
           </span>
         </span>
         <div className="relative shrink-0">
@@ -894,10 +946,74 @@ export default function TunerPage() {
             </>
           )}
         </div>
-        <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 xl:flex">
-          {presetIdx === null ? '标准 EADGBE' : PRESETS[presetIdx].label}
-          <ChevronDown className="size-3.5" aria-hidden />
-        </span>
+        <div className="relative hidden shrink-0 xl:block">
+          <button
+            type="button"
+            onClick={() => setHeaderPresetOpen((v) => !v)}
+            aria-haspopup="listbox"
+            aria-expanded={headerPresetOpen}
+            className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-zinc-200 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-zinc-800/70"
+          >
+            {presetIdx === null ? '标准 EADGBE' : PRESETS[presetIdx].label}
+            <ChevronDown
+              className={`size-3.5 text-zinc-500 transition-transform ${headerPresetOpen ? 'rotate-180' : ''}`}
+              aria-hidden
+            />
+          </button>
+          {headerPresetOpen && (
+            <>
+              <button
+                type="button"
+                aria-label="关闭调弦预设菜单"
+                className="fixed inset-0 z-10 cursor-default"
+                onClick={() => setHeaderPresetOpen(false)}
+              />
+              <div
+                role="listbox"
+                aria-label="调弦预设"
+                className="absolute left-0 z-20 mt-1.5 w-52 overflow-hidden rounded-xl border border-zinc-300 bg-white py-1.5 shadow-2xl shadow-black/30 dark:border-zinc-700/80 dark:bg-zinc-900 dark:shadow-black/60"
+              >
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={presetIdx === null}
+                  onClick={() => {
+                    setPresetIdx(null)
+                    setHeaderPresetOpen(false)
+                  }}
+                  className={`flex w-full items-center justify-between px-3.5 py-2 text-left text-sm transition-colors hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                    presetIdx === null
+                      ? 'font-medium text-zinc-900 dark:text-white'
+                      : 'text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  标准 EADGBE（默认）
+                  {presetIdx === null && <Check className="size-4 text-violet-400" aria-hidden />}
+                </button>
+                {PRESETS.map((preset, i) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    role="option"
+                    aria-selected={presetIdx === i}
+                    onClick={() => {
+                      setPresetIdx(i)
+                      setHeaderPresetOpen(false)
+                    }}
+                    className={`flex w-full items-center justify-between px-3.5 py-2 text-left text-sm transition-colors hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                      presetIdx === i
+                        ? 'font-medium text-zinc-900 dark:text-white'
+                        : 'text-zinc-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    {preset.label}
+                    {presetIdx === i && <Check className="size-4 text-violet-400" aria-hidden />}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
         <span className="ml-auto flex shrink-0 items-center gap-2">
           <span className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 2xl:flex">
             <Timer className="size-4" aria-hidden />

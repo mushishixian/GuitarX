@@ -37,12 +37,14 @@ export async function startGuitarInput(deviceId?: string): Promise<GuitarInputHa
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('当前浏览器不支持 getUserMedia（需要 localhost 或 HTTPS 页面）。')
   }
-  // Create + resume the context synchronously in the click gesture, BEFORE
-  // awaiting getUserMedia: after a permission prompt the transient
-  // activation is gone and a late-created context starts suspended
-  // (analyser would see only zeros).
+  // Create the context synchronously in the click gesture (when there is one)
+  // so a context created before a permission prompt is allowed to run later.
+  // Do NOT await resume(): on an auto-start (no user gesture yet) resume()
+  // stays pending until the first interaction and would block getUserMedia
+  // forever, so capture would never even begin. Fire it and move on;
+  // the caller wakes a suspended context on pointer/key events.
   const context = new AudioContext()
-  await context.resume().catch(() => undefined)
+  void context.resume().catch(() => undefined)
 
   let stream: MediaStream
   try {
