@@ -6,6 +6,19 @@
   font: 17px/145% system-ui, 'Segoe UI', Roboto, sans-serif;
   color-scheme: light;
 
+  /* Semantic neutral tokens (default style = neutral). Components use
+     bg-[var(--panel)] etc.; reskinning = change these values only. */
+  --bg: #fafafa;
+  --panel: #ffffff;
+  --sunken: #f4f4f5;
+  --track: #e4e4e7;
+  --border: #e4e4e7;
+  --border2: #d4d4d8;
+  --text: #18181b;
+  --muted: #52525b;
+  --faint: #71717a;
+  --ghost: #a1a1aa;
+
   /* Tuner gauge colors (light) */
   --gauge-bg: #ffffff;
   --gauge-border: #e4e4e7;
@@ -18,6 +31,17 @@
 .dark {
   color-scheme: dark;
 
+  --bg: #09090b;
+  --panel: #17171a;
+  --sunken: #212125;
+  --track: #3f3f46;
+  --border: #27272a;
+  --border2: #3f3f46;
+  --text: #fafafa;
+  --muted: #d4d4d8;
+  --faint: #a1a1aa;
+  --ghost: #71717a;
+
   /* Tuner gauge colors (dark) */
   --gauge-bg: #141416;
   --gauge-border: #26262b;
@@ -25,4 +49,78 @@
   --gauge-label: #a1a1aa;
   --gauge-needle: #d4d4d8;
   --gauge-text: #fafafa;
+}
+
+/* Style presets: set as data-style on the accent provider wrapper. */
+[data-style='warm'] {
+  --bg: #faf6ef;
+  --panel: #fffdf7;
+  --sunken: #f3ecdf;
+  --track: #e9dfcd;
+  --border: #e7dcc8;
+  --border2: #d9cbb2;
+  --text: #292524;
+  --muted: #57534e;
+  --faint: #78716c;
+  --ghost: #a8a29e;
+}
+.dark [data-style='warm'] {
+  --bg: #1b1712;
+  --panel: #262019;
+  --sunken: #2e261c;
+  --track: #4a3f30;
+  --border: #3d3325;
+  --border2: #57493a;
+  --text: #f5efe6;
+  --muted: #d6cbb8;
+  --faint: #a89a85;
+  --ghost: #77694f;
+}
+[data-style='navy'] {
+  --bg: #f3f6fa;
+  --panel: #ffffff;
+  --sunken: #e8eff6;
+  --track: #d7e1ec;
+  --border: #d9e2ee;
+  --border2: #b9c9dc;
+  --text: #12233d;
+  --muted: #3e5875;
+  --faint: #64748b;
+  --ghost: #94a3b8;
+}
+.dark [data-style='navy'] {
+  --bg: #0a1120;
+  --panel: #111c2f;
+  --sunken: #16263f;
+  --track: #2b3f5c;
+  --border: #22354f;
+  --border2: #33496a;
+  --text: #e6eef8;
+  --muted: #b8c9dd;
+  --faint: #8ba3bf;
+  --ghost: #5d7593;
+}
+[data-style='forest'] {
+  --bg: #f2f6f0;
+  --panel: #ffffff;
+  --sunken: #e6efe3;
+  --track: #d3e0cd;
+  --border: #d9e4d2;
+  --border2: #b7cbb0;
+  --text: #1c2b1e;
+  --muted: #3f5a43;
+  --faint: #6b7f6e;
+  --ghost: #9db3a0;
+}
+.dark [data-style='forest'] {
+  --bg: #0c1410;
+  --panel: #152119;
+  --sunken: #1c2e22;
+  --track: #2e4636;
+  --border: #243829;
+  --border2: #38543f;
+  --text: #e4f0e6;
+  --muted: #bcd2c0;
+  --faint: #8fae97;
+  --ghost: #607a68;
 }

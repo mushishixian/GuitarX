@@ -23,7 +23,7 @@ export default function ThemeToggle() {
       onClick={toggle}
       title={dark ? '切换到日间模式' : '切换到夜间模式'}
       aria-label={dark ? '切换到日间模式' : '切换到夜间模式'}
-      className="rounded-lg border border-zinc-200 p-1.5 text-zinc-500 transition-colors hover:bg-zinc-200 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800"
+      className="rounded-lg border border-[var(--border)] p-1.5 text-[var(--faint)] transition-colors hover:bg-[var(--track)]   dark:hover:bg-[var(--sunken)]"
     >
       {dark ? <Sun className="size-5" aria-hidden /> : <Moon className="size-5" aria-hidden />}
     </button>

@@ -69,7 +69,7 @@ export default function Metronome() {
     setBpm((v) => Math.min(MAX_BPM, Math.max(MIN_BPM, v + delta)))
 
   return (
-    <div className="rounded-xl border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--panel)] p-2.5  ">
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -77,7 +77,7 @@ export default function Metronome() {
           aria-pressed={running}
           aria-label={running ? '暂停节拍器' : '开启节拍器'}
           title={running ? '暂停节拍器' : '开启节拍器'}
-          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white transition-colors hover:bg-violet-500"
+          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[rgb(var(--acc))] text-white transition-colors hover:bg-[rgb(var(--acc))]"
         >
           {running ? (
             <Pause className="size-4" aria-hidden />
@@ -91,19 +91,19 @@ export default function Metronome() {
             type="button"
             onClick={() => adjust(-1)}
             aria-label="BPM 减一"
-            className="rounded-md border border-zinc-200 p-1 text-zinc-500 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800"
+            className="rounded-md border border-[var(--border)] p-1 text-[var(--faint)] transition-colors hover:bg-[var(--sunken)]   dark:hover:bg-[var(--sunken)]"
           >
             <Minus className="size-3.5" aria-hidden />
           </button>
           <span className="w-11 text-center text-sm font-medium tabular-nums">
             {bpm}
-            <span className="ml-0.5 text-[10px] font-normal text-zinc-500">BPM</span>
+            <span className="ml-0.5 text-[10px] font-normal text-[var(--faint)]">BPM</span>
           </span>
           <button
             type="button"
             onClick={() => adjust(1)}
             aria-label="BPM 加一"
-            className="rounded-md border border-zinc-200 p-1 text-zinc-500 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800"
+            className="rounded-md border border-[var(--border)] p-1 text-[var(--faint)] transition-colors hover:bg-[var(--sunken)]   dark:hover:bg-[var(--sunken)]"
           >
             <Plus className="size-3.5" aria-hidden />
           </button>
@@ -117,8 +117,8 @@ export default function Metronome() {
               running && beat === i
                 ? i === 0
                   ? 'bg-orange-500'
-                  : 'bg-violet-500'
-                : 'bg-zinc-300 dark:bg-zinc-700'
+                  : 'bg-[rgb(var(--acc))]'
+                : 'bg-[var(--track)] '
             }`}
           />
         ))}

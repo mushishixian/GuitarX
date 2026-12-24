@@ -9,6 +9,7 @@ import {
 } from '@/audio/input'
 import { detectPitch, type PitchResult } from '@/audio/pitch'
 import ThemeToggle from '@/components/ThemeToggle'
+import AccentPicker from '@/components/AccentPicker'
 
 const OPEN_STRINGS = [
   { midi: 40, label: '6弦 E2' },
@@ -24,7 +25,7 @@ const RING_SIZE = 8192
 const WAVE_DISPLAY = 4096
 
 const panel =
-  'rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4'
+  'rounded-xl border border-[var(--border)]  bg-[var(--panel)] p-4'
 
 interface Level {
   rms: number
@@ -289,6 +290,7 @@ export default function AudioDebugPage() {
           ctx.clearRect(0, 0, spec.width, spec.height)
           const bars = 48
           const w = spec.width / bars
+          ctx.fillStyle = getComputedStyle(spec).getPropertyValue('--acc-hex').trim() || '#8b5cf6'
           for (let b = 0; b < bars; b++) {
             const lo = Math.floor(Math.pow(b + 1, 1.6) * 2)
             const hi = Math.max(lo + 1, Math.floor(Math.pow(b + 2, 1.6) * 2))
@@ -298,7 +300,6 @@ export default function AudioDebugPage() {
             }
             const hFrac = Math.max(0, Math.min(1, (m + 100) / 70))
             const bh = hFrac * spec.height
-            ctx.fillStyle = '#8b5cf6'
             ctx.fillRect(b * w + 1, spec.height - bh, Math.max(1, w - 2), bh)
           }
         }
@@ -324,22 +325,23 @@ export default function AudioDebugPage() {
 
   return (
     <>
-      <header className="flex flex-wrap items-center gap-3 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800 lg:px-6">
+      <header className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-3  lg:px-6">
         <p className="text-sm">
-          <span className="text-zinc-500">工作台 / </span>
-          <span className="font-medium text-zinc-900 dark:text-white">声卡调试</span>
+          <span className="text-[var(--faint)]">工作台 / </span>
+          <span className="font-medium text-[var(--text)] dark:text-white">声卡调试</span>
         </p>
         <span className="ml-auto flex items-center gap-2">
           <span
             className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm ${
               running
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
-                : 'border-zinc-200 bg-white text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
+                : 'border-[var(--border)] bg-[var(--panel)] text-[var(--faint)]   '
             }`}
           >
             <Cable className="size-4" aria-hidden />
             {running ? '采集中' : '未启动'}
           </span>
+          <AccentPicker />
           <ThemeToggle />
         </span>
       </header>
@@ -354,7 +356,7 @@ export default function AudioDebugPage() {
                 disabled={running}
                 onChange={(e) => setSelectedId(e.target.value)}
                 aria-label="音频输入设备"
-                className="min-w-56 flex-1 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-900 disabled:opacity-50"
+                className="min-w-56 flex-1 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-3 py-2 text-sm   disabled:opacity-50"
               >
                 <option value="">默认音频输入设备</option>
                 {devices.map((d, i) => (
@@ -366,7 +368,7 @@ export default function AudioDebugPage() {
               <button
                 type="button"
                 onClick={() => void refreshDevices()}
-                className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+                className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-3 py-2 text-sm hover:bg-[var(--sunken)]   dark:hover:bg-[var(--sunken)]"
               >
                 <RefreshCw className="size-4" aria-hidden />
                 刷新设备
@@ -384,7 +386,7 @@ export default function AudioDebugPage() {
                 <button
                   type="button"
                   onClick={() => void startCapture()}
-                  className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-500"
+                  className="flex items-center gap-1.5 rounded-lg bg-[rgb(var(--acc))] px-4 py-2 text-sm font-medium text-white hover:bg-[rgb(var(--acc))]"
                 >
                   <Play className="size-4" aria-hidden />
                   开始采集
@@ -392,7 +394,7 @@ export default function AudioDebugPage() {
               )}
             </div>
             {trackInfo && running && (
-              <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">{trackInfo}</p>
+              <p className="mt-2 text-xs text-[var(--faint)]">{trackInfo}</p>
             )}
             {error && (
               <p className="mt-2 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-500">
@@ -400,7 +402,7 @@ export default function AudioDebugPage() {
               </p>
             )}
             <label className="mt-3 flex items-center gap-3 text-sm">
-              <span className="shrink-0 text-zinc-600 dark:text-zinc-300">
+              <span className="shrink-0 text-[var(--muted)]">
                 灵敏度（降低清晰度门槛） {sensitivity}%
               </span>
               <input
@@ -410,7 +412,7 @@ export default function AudioDebugPage() {
                 value={sensitivity}
                 onChange={(e) => setSensitivity(Number(e.target.value))}
                 aria-label="灵敏度"
-                className="w-full accent-violet-500"
+                className="w-full accent-[rgb(var(--acc))]"
               />
             </label>
           </section>
@@ -418,19 +420,19 @@ export default function AudioDebugPage() {
           <section className={`${panel} flex min-h-0 flex-1 flex-col`}>
             <div className="flex items-center gap-3">
               <h2 className="font-semibold">实时波形与频谱</h2>
-              <span ref={meterTextRef} className="ml-auto text-sm font-medium text-zinc-600 dark:text-zinc-300" />
+              <span ref={meterTextRef} className="ml-auto text-sm font-medium text-[var(--muted)]" />
               {clipped && (
                 <span className="rounded-md bg-red-500/15 px-2 py-0.5 text-xs font-semibold text-red-500">
                   CLIP 爆音
                 </span>
               )}
             </div>
-            <canvas ref={canvasRef} className="mt-3 h-44 w-full rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950/60" aria-label="实时输入波形" />
-            <canvas ref={specRef} className="mt-2 h-20 w-full rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950/60" aria-label="实时频谱" />
-            <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+            <canvas ref={canvasRef} className="mt-3 h-44 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)]  dark:bg-[var(--bg)]" aria-label="实时输入波形" />
+            <canvas ref={specRef} className="mt-2 h-20 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)]  dark:bg-[var(--bg)]" aria-label="实时频谱" />
+            <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-[var(--track)] ">
               <div ref={meterBarRef} className="h-full rounded-full bg-emerald-500" style={{ width: '0%' }} />
             </div>
-            <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
+            <p className="mt-2 text-sm text-[var(--muted)]">
               {level
                 ? `RMS ${level.rms.toFixed(4)} · 峰值 ${level.peak.toFixed(3)} · ${Number.isFinite(level.dbfs) ? level.dbfs.toFixed(1) : '-∞'} dBFS${running ? '' : ' · 等待启动'}`
                 : '尚未采集：点「开始采集」后拨弦，这里应能看到波形和电平。'}
@@ -442,23 +444,23 @@ export default function AudioDebugPage() {
           <section className={panel}>
             <h2 className="font-semibold">音高读数</h2>
             <PitchGauge pitch={pitch} />
-            <p className="mt-1 text-center text-5xl font-bold text-zinc-900 dark:text-white">
+            <p className="mt-1 text-center text-5xl font-bold text-[var(--text)] dark:text-white">
               {pitch ? pitch.note : '--'}
             </p>
-            <p className="mt-2 text-center text-sm text-zinc-600 dark:text-zinc-300">
+            <p className="mt-2 text-center text-sm text-[var(--muted)]">
               {pitch
                 ? `${pitch.frequency.toFixed(2)} Hz · ${pitch.cents > 0 ? '+' : ''}${pitch.cents} 音分 · clarity ${pitch.clarity.toFixed(2)}`
                 : '等待拨弦…（电平太低时先调声卡增益）'}
             </p>
             <p className="mt-1 text-center text-sm">
-              <span className="text-zinc-500 dark:text-zinc-400">最接近的空弦：</span>
+              <span className="text-[var(--faint)]">最接近的空弦：</span>
               <span className="text-emerald-600 dark:text-emerald-300">{nearestString}</span>
             </p>
           </section>
 
           <section className={panel}>
             <h2 className="font-semibold">硬件检查清单</h2>
-            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-zinc-600 dark:text-zinc-300">
+            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-[var(--muted)]">
               <li>Windows「设置 → 声音 → 输入」已选外置声卡，拨弦时系统电平条在动。</li>
               <li>吉他接声卡 Hi-Z / INST 输入（电吉他开 INST），48V 幻象电源关闭。</li>
               <li>增益调到峰值约 −12 dB：电平以绿为主、偶尔到黄，不要出现 CLIP。</li>
