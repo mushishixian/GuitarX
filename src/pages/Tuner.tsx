@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Headphones,
   Mic,
   RefreshCw,
   RotateCcw,
@@ -16,8 +17,11 @@ import {
 import { audioLog } from '@/audio/debugLog'
 import {
   listAudioInputs,
+  listAudioOutputs,
   startGuitarInput,
+  supportsOutputDeviceSelection,
   type AudioInputDevice,
+  type AudioOutputDevice,
   type GuitarInputHandle,
   type InputChannelMode,
 } from '@/audio/input'
@@ -469,8 +473,15 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
 
   const [source, setSource] = useState<'mock' | 'real'>('real')
   const [devices, setDevices] = useState<AudioInputDevice[]>([])
+  const [outputDevices, setOutputDevices] = useState<AudioOutputDevice[]>([])
   const [deviceId, setDeviceId] = useState(initialPrefs.deviceId)
+  const [outputDeviceId, setOutputDeviceId] = useState(initialPrefs.outputDeviceId)
+  const supportsOutputSelect = useMemo(() => supportsOutputDeviceSelection(), [])
   const [channelMode, setChannelMode] = useState<InputChannelMode>(initialPrefs.channelMode)
+  const [monitorEnabled, setMonitorEnabled] = useState(initialPrefs.monitorEnabled)
+  const [monitorVolume, setMonitorVolume] = useState(initialPrefs.monitorVolume)
+  const [monitorTone] = useState(initialPrefs.monitorTone)
+  const monitorEnabledRef = useRef(monitorEnabled)
   const [channelCount, setChannelCount] = useState(2)
   const [liveRunning, setLiveRunning] = useState(false)
   const [liveError, setLiveError] = useState<string | null>(null)
@@ -510,6 +521,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
     noiseGateRef.current = noiseGate
     harmonicsRef.current = harmonics
     a4Ref.current = a4
+    monitorEnabledRef.current = monitorEnabled
   })
 
   useEffect(() => {
@@ -541,6 +553,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
   const refreshDevicesList = useCallback(async () => {
     try {
       setDevices(await listAudioInputs())
+      setOutputDevices(await listAudioOutputs())
     } catch {
       // ignore
     }
@@ -572,7 +585,13 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
       const targetDev = devOverride ?? deviceId
       let handle: GuitarInputHandle
       try {
-        handle = await startGuitarInput(targetDev || undefined, { channelMode })
+        handle = await startGuitarInput(targetDev || undefined, {
+          channelMode,
+          monitorEnabled: monitorEnabledRef.current,
+          monitorVolume,
+          monitorTone,
+          outputDeviceId,
+        })
       } catch (e) {
         const gone =
           e instanceof DOMException &&
@@ -581,7 +600,13 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
           setDeviceId('')
           saveAudioPref('device', '')
           try {
-            handle = await startGuitarInput(undefined, { channelMode })
+            handle = await startGuitarInput(undefined, {
+              channelMode,
+              monitorEnabled: monitorEnabledRef.current,
+              monitorVolume,
+              monitorTone,
+              outputDeviceId,
+            })
           } catch (e2) {
             setLiveError(formatInputError(e2))
             return
@@ -747,7 +772,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
       }
       rafRef.current = requestAnimationFrame(draw)
     },
-    [channelMode, deviceId, refreshDevicesList, stopLive],
+    [channelMode, deviceId, monitorTone, monitorVolume, outputDeviceId, refreshDevicesList, stopLive],
   )
 
   useEffect(() => {
@@ -960,8 +985,43 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
             </div>
           </div>
 
-          {/* Right: Settings popover */}
-          <div className="relative" ref={settingsRef}>
+          {/* Right: Live Monitor + Settings popover */}
+          <div className="flex items-center gap-2">
+            {source === 'real' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !monitorEnabledRef.current
+                  monitorEnabledRef.current = next
+                  setMonitorEnabled(next)
+                  saveAudioPref('monitorEnabled', next)
+                  if (!handleRef.current) {
+                    void startLive()
+                    return
+                  }
+                  if (next && handleRef.current.context.state === 'suspended') {
+                    void handleRef.current.context
+                      .resume()
+                      .then(() => handleRef.current?.setMonitorEnabled(next))
+                      .catch(() => undefined)
+                  } else {
+                    handleRef.current.setMonitorEnabled(next)
+                  }
+                }}
+                aria-pressed={monitorEnabled}
+                title="实时播放你的输入音频，建议戴耳机"
+                className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  monitorEnabled
+                    ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc))] text-white'
+                    : 'border-[var(--border)] bg-[var(--panel)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                }`}
+              >
+                <Headphones className="size-3.5" aria-hidden />
+                <span>{monitorEnabled ? '返听开' : '实时返听'}</span>
+              </button>
+            )}
+
+            <div className="relative" ref={settingsRef}>
             <button
               type="button"
               onClick={() => setSettingsOpen((v) => !v)}
@@ -1045,6 +1105,55 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
                     </div>
                   )}
 
+                  {supportsOutputSelect && outputDevices.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={outputDeviceId}
+                        aria-label="输出设备（耳机/音箱）"
+                        onChange={(e) => {
+                          const sinkId = e.target.value
+                          setOutputDeviceId(sinkId)
+                          saveAudioPref('outputDevice', sinkId)
+                          void handleRef.current?.setOutputDevice(sinkId)
+                        }}
+                        className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--sunken)] px-2.5 py-1.5 text-xs text-[var(--text)]"
+                      >
+                        <option value="">默认输出设备（系统耳机/扬声器）</option>
+                        {outputDevices.map((d, i) => (
+                          <option key={`${d.deviceId}-${i}`} value={d.deviceId}>
+                            {d.label || `输出设备 ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!liveRunning}
+                        onClick={() => void handleRef.current?.playMonitorTestTone()}
+                        className="rounded-lg border border-[var(--border)] bg-[var(--sunken)] px-2.5 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--track)] disabled:opacity-50"
+                      >
+                        测试声音
+                      </button>
+                    </div>
+                  )}
+
+                  <label className="flex items-center justify-between gap-3">
+                    <span>返听音量（{Math.round(monitorVolume * 100)}%）</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.05}
+                      value={monitorVolume}
+                      onChange={(e) => {
+                        const v = Number(e.target.value)
+                        setMonitorVolume(v)
+                        saveAudioPref('monitorVolume', v)
+                        handleRef.current?.setMonitorVolume(v)
+                      }}
+                      className="w-36 accent-[rgb(var(--acc))]"
+                    />
+                  </label>
+
                   <label className="flex items-center justify-between gap-3">
                     <span>识别灵敏度（{sensitivity}%）</span>
                     <input
@@ -1114,6 +1223,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
                 </div>
               </div>
             )}
+            </div>
           </div>
         </div>
       </div>

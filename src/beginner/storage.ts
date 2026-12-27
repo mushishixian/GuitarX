@@ -1,14 +1,18 @@
-import type { InputChannelMode } from '@/audio/input'
+import type { InputChannelMode, MonitorToneMode } from '@/audio/input'
 import type { EvalKind } from '@/beginner/lessons'
 import type { EvalReport } from '@/beginner/evaluation'
 
 const COMPLETED_KEY = 'guitarx.beginner.completed'
 const BPM_KEY = 'guitarx.beginner.bpm'
 const DEVICE_KEY = 'guitarx.inputDeviceId'
+const OUTPUT_DEVICE_KEY = 'guitarx.outputDeviceId'
 const CHANNEL_KEY = 'guitarx.inputChannelMode'
 const GATE_KEY = 'guitarx.inputNoiseFloor'
 const GAIN_KEY = 'guitarx.inputGain'
 const LATENCY_KEY = 'guitarx.inputLatencyMs'
+const MONITOR_ON_KEY = 'guitarx.monitorEnabled'
+const MONITOR_VOL_KEY = 'guitarx.monitorVolume'
+const MONITOR_TONE_KEY = 'guitarx.monitorTone'
 const EVAL_HISTORY_KEY = 'guitarx.beginner.evalHistory'
 const SWITCH_BEST_KEY = 'guitarx.beginner.switchBest'
 const LAST_LESSON_KEY = 'guitarx.beginner.lastLessonId'
@@ -85,13 +89,18 @@ export function saveLastLessonId(id: string): void {
 
 export function loadAudioPrefs(): {
   deviceId: string
+  outputDeviceId: string
   channelMode: InputChannelMode
   noiseFloor: number
   gain: number
   latencyOffsetMs: number
+  monitorEnabled: boolean
+  monitorVolume: number
+  monitorTone: MonitorToneMode
 } {
   try {
     const deviceId = localStorage.getItem(DEVICE_KEY) ?? ''
+    const outputDeviceId = localStorage.getItem(OUTPUT_DEVICE_KEY) ?? ''
     const ch = localStorage.getItem(CHANNEL_KEY)
     const channelMode: InputChannelMode = ch === 'left' || ch === 'right' || ch === 'mix' ? ch : 'mix'
     const nf = Number(localStorage.getItem(GATE_KEY))
@@ -100,25 +109,64 @@ export function loadAudioPrefs(): {
     const gain = Number.isFinite(g) && g >= 0.2 && g <= 6 ? g : 1
     const lat = Number(localStorage.getItem(LATENCY_KEY))
     const latencyOffsetMs = Number.isFinite(lat) && lat >= -150 && lat <= 250 ? Math.round(lat) : 0
-    return { deviceId, channelMode, noiseFloor, gain, latencyOffsetMs }
+    const monitorEnabled = localStorage.getItem(MONITOR_ON_KEY) === '1'
+    const mv = Number(localStorage.getItem(MONITOR_VOL_KEY))
+    const monitorVolume = Number.isFinite(mv) && mv >= 0 && mv <= 2.0 ? mv : 1.0
+    const mt = localStorage.getItem(MONITOR_TONE_KEY)
+    const monitorTone: MonitorToneMode = mt === 'raw' ? 'raw' : 'warm'
+    return {
+      deviceId,
+      outputDeviceId,
+      channelMode,
+      noiseFloor,
+      gain,
+      latencyOffsetMs,
+      monitorEnabled,
+      monitorVolume,
+      monitorTone,
+    }
   } catch {
-    return { deviceId: '', channelMode: 'mix', noiseFloor: 0.008, gain: 1, latencyOffsetMs: 0 }
+    return {
+      deviceId: '',
+      outputDeviceId: '',
+      channelMode: 'mix',
+      noiseFloor: 0.008,
+      gain: 1,
+      latencyOffsetMs: 0,
+      monitorEnabled: false,
+      monitorVolume: 1.0,
+      monitorTone: 'warm',
+    }
   }
 }
 
 export function saveAudioPref(
-  key: 'device' | 'channel' | 'gate' | 'gain' | 'latency',
-  value: string | number,
+  key:
+    | 'device'
+    | 'outputDevice'
+    | 'channel'
+    | 'gate'
+    | 'gain'
+    | 'latency'
+    | 'monitorEnabled'
+    | 'monitorVolume'
+    | 'monitorTone',
+  value: string | number | boolean,
 ): void {
   try {
     const map = {
       device: DEVICE_KEY,
+      outputDevice: OUTPUT_DEVICE_KEY,
       channel: CHANNEL_KEY,
       gate: GATE_KEY,
       gain: GAIN_KEY,
       latency: LATENCY_KEY,
+      monitorEnabled: MONITOR_ON_KEY,
+      monitorVolume: MONITOR_VOL_KEY,
+      monitorTone: MONITOR_TONE_KEY,
     }
-    localStorage.setItem(map[key], String(value))
+    const serialized = typeof value === 'boolean' ? (value ? '1' : '0') : String(value)
+    localStorage.setItem(map[key], serialized)
   } catch {
     // ignore
   }

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowRight, ChevronDown, ChevronUp, Repeat, RotateCcw, TrendingDown, TrendingUp, X } from 'lucide-react'
+import { ArrowRight, ChevronDown, ChevronUp, Play, Repeat, RotateCcw, Square, TrendingDown, TrendingUp, X } from 'lucide-react'
 
 import type { EvalReport, GradeLetter } from '@/beginner/evaluation'
 import type { EvalHistoryItem } from '@/beginner/storage'
@@ -12,6 +12,9 @@ interface EvalReportPanelProps {
   onLoopBar?: (barIdx: number) => void
   onNextLesson?: () => void
   onClose?: () => void
+  canReplayTake?: boolean
+  replayingTake?: boolean
+  onToggleReplayTake?: () => void
 }
 
 const GRADE_STYLE: Record<GradeLetter, string> = {
@@ -37,6 +40,9 @@ export default function EvalReportPanel({
   onLoopBar,
   onNextLesson,
   onClose,
+  canReplayTake = false,
+  replayingTake = false,
+  onToggleReplayTake,
 }: EvalReportPanelProps) {
   const [showDetails, setShowDetails] = useState(false)
   const bestScore = history.length ? Math.max(...history.map((h) => h.score), report.overallScore) : report.overallScore
@@ -84,6 +90,24 @@ export default function EvalReportPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {canReplayTake && onToggleReplayTake && (
+            <button
+              type="button"
+              onClick={onToggleReplayTake}
+              className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                replayingTake
+                  ? 'border-red-500/40 bg-red-500/12 text-red-500'
+                  : 'border-[var(--border2)] bg-[var(--sunken)] text-[var(--text)] hover:bg-[var(--track)]'
+              }`}
+            >
+              {replayingTake ? (
+                <Square className="size-3 fill-current" aria-hidden />
+              ) : (
+                <Play className="size-3 fill-current" aria-hidden />
+              )}
+              <span>{replayingTake ? '停止回放' : '回放刚才'}</span>
+            </button>
+          )}
           {firstWeakBar !== undefined && onLoopBar && (
             <button
               type="button"

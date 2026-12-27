@@ -6,6 +6,7 @@ import {
   Home,
   Layers,
   Music4,
+  Settings as SettingsIcon,
   Timer,
   type LucideIcon,
 } from 'lucide-react'
@@ -18,9 +19,10 @@ import ThemeToggle from '@/components/ThemeToggle'
 import ArrangerPage from '@/pages/Arranger'
 import AudioDebugPage from '@/pages/AudioDebug'
 import BeginnerPage from '@/pages/Beginner'
+import SettingsPage from '@/pages/Settings'
 import TunerPage from '@/pages/Tuner'
 
-type ViewId = 'home' | 'beginner' | 'tuner' | 'arranger' | 'debug'
+type ViewId = 'home' | 'beginner' | 'tuner' | 'arranger' | 'debug' | 'settings'
 
 const panel = 'rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-5'
 
@@ -154,6 +156,7 @@ export default function App() {
     { id: 'arranger', icon: Layers, label: '谱面同步' },
     { id: 'debug', icon: AudioWaveform, label: '声卡调试' },
     { id: 'home', icon: Home, label: '工作台' },
+    { id: 'settings', icon: SettingsIcon, label: '设置' },
   ]
 
   return (
@@ -237,10 +240,14 @@ export default function App() {
               <AudioDebugPage />
             </div>
           ) : view === 'beginner' ? (
-            <BeginnerPage />
+            <BeginnerPage onOpenSettings={() => setView('settings')} />
           ) : view === 'arranger' ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               <ArrangerPage />
+            </div>
+          ) : view === 'settings' ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              <SettingsPage onGoLearn={() => setView('beginner')} />
             </div>
           ) : (
             <DashboardView onNavigate={setView} />
@@ -249,7 +256,7 @@ export default function App() {
 
         {/* Mobile Bottom Nav */}
         <nav className="flex shrink-0 items-center justify-around border-t border-[var(--border)] bg-[var(--panel)] px-1 py-1 md:hidden">
-          {navItems.slice(0, 4).map((item) => {
+          {navItems.filter((i) => i.id !== 'home').map((item) => {
             const Icon = item.icon
             const active = view === item.id
             return (

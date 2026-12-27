@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Repeat, RotateCcw, X } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Play, Repeat, RotateCcw, Square, X } from 'lucide-react'
 
 import type { SimpleRunSummary } from '@/beginner/evaluation'
 
@@ -8,6 +8,9 @@ interface RunSummaryCardProps {
   onLoopBar?: (barIdx: number) => void
   onNextLesson?: () => void
   onClose?: () => void
+  canReplayTake?: boolean
+  replayingTake?: boolean
+  onToggleReplayTake?: () => void
 }
 
 export default function RunSummaryCard({
@@ -16,6 +19,9 @@ export default function RunSummaryCard({
   onLoopBar,
   onNextLesson,
   onClose,
+  canReplayTake = false,
+  replayingTake = false,
+  onToggleReplayTake,
 }: RunSummaryCardProps) {
   const firstWeakBar = summary.accuracy.weakBars[0] ?? summary.rhythm.slowBoundaryBar
 
@@ -41,6 +47,24 @@ export default function RunSummaryCard({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {canReplayTake && onToggleReplayTake && (
+              <button
+                type="button"
+                onClick={onToggleReplayTake}
+                className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  replayingTake
+                    ? 'border-red-500/40 bg-red-500/12 text-red-500'
+                    : 'border-[var(--border2)] bg-[var(--sunken)] text-[var(--text)] hover:bg-[var(--track)]'
+                }`}
+              >
+                {replayingTake ? (
+                  <Square className="size-3 fill-current" aria-hidden />
+                ) : (
+                  <Play className="size-3 fill-current" aria-hidden />
+                )}
+                <span>{replayingTake ? '停止回放' : '回放刚才的弹奏'}</span>
+              </button>
+            )}
             {firstWeakBar !== null && firstWeakBar !== undefined && onLoopBar && (
               <button
                 type="button"

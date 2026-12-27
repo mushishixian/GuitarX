@@ -6,7 +6,14 @@ export interface AudioInputDevice {
   groupId: string
 }
 
+export interface AudioOutputDevice {
+  deviceId: string
+  label: string
+  groupId: string
+}
+
 export type InputChannelMode = 'mix' | 'left' | 'right'
+export type MonitorToneMode = 'warm' | 'raw'
 
 export interface AudioFramePacket {
   samples: Float32Array
@@ -30,6 +37,14 @@ export interface GuitarInputOptions {
   fftSize?: number
   /** Enable AudioWorklet low-latency chunk streaming (default: true). */
   enableWorklet?: boolean
+  /** Route live input audio to speakers/headphones (default: false). */
+  monitorEnabled?: boolean
+  /** Live monitor output volume 0..1.5 (default: 0.85). */
+  monitorVolume?: number
+  /** Monitor EQ tone: 'warm' tames piezo/DI harshness at 4.5kHz; 'raw' passes 20kHz. */
+  monitorTone?: MonitorToneMode
+  /** Optional output device ID for AudioContext.setSinkId. */
+  outputDeviceId?: string
 }
 
 /**
@@ -44,6 +59,25 @@ export async function listAudioInputs(): Promise<AudioInputDevice[]> {
     .map((d) => ({ deviceId: d.deviceId, label: d.label, groupId: d.groupId }))
 }
 
+export async function listAudioOutputs(): Promise<AudioOutputDevice[]> {
+  if (!navigator.mediaDevices?.enumerateDevices) return []
+  const devices = await navigator.mediaDevices.enumerateDevices()
+  return devices
+    .filter((d) => d.kind === 'audiooutput')
+    .map((d) => ({ deviceId: d.deviceId, label: d.label, groupId: d.groupId }))
+}
+
+type SinkCapableAudioContext = AudioContext & {
+  setSinkId?: (sinkId: string) => Promise<void>
+}
+
+export function supportsOutputDeviceSelection(): boolean {
+  return (
+    'AudioContext' in globalThis &&
+    typeof (AudioContext.prototype as unknown as { setSinkId?: unknown }).setSinkId === 'function'
+  )
+}
+
 export interface GuitarInputHandle {
   stream: MediaStream
   context: AudioContext
@@ -53,6 +87,11 @@ export interface GuitarInputHandle {
   usingWorklet: boolean
   setChannelMode: (mode: InputChannelMode) => void
   setGain: (gain: number) => void
+  setMonitorEnabled: (enabled: boolean) => void
+  setMonitorVolume: (volume: number) => void
+  setMonitorTone: (tone: MonitorToneMode) => void
+  setOutputDevice: (sinkId: string) => Promise<void>
+  playMonitorTestTone: () => Promise<void>
   /** Subscribe to contiguous mono PCM chunks on the audio clock. Returns unsubscribe fn. */
   subscribeFrames: (cb: (packet: AudioFramePacket) => void) => () => void
   stop: () => void
@@ -226,6 +265,117 @@ export async function startGuitarInput(
     inputGain.gain.value = Math.max(0.1, Math.min(8, g))
   }
 
+  // Native zero-latency monitor branch:
+  // lastNode -> toneFilter -> 3.5x make-up boost -> smooth tanh soft-clipper -> monitorGain (2ch) -> destination
+  let monitorOn = options.monitorEnabled ?? false
+  let monitorVol = Math.max(0, Math.min(2.0, options.monitorVolume ?? 1.0))
+
+  const monitorToneNode = context.createBiquadFilter()
+  monitorToneNode.type = 'lowpass'
+  monitorToneNode.Q.value = 0.7
+  monitorToneNode.frequency.value = (options.monitorTone ?? 'warm') === 'raw' ? 20000 : 4800
+
+  const monitorPreGain = context.createGain()
+  monitorPreGain.gain.value = 3.5
+
+  const clipCurve = new Float32Array(4096)
+  for (let i = 0; i < clipCurve.length; i++) {
+    const x = (i * 2) / (clipCurve.length - 1) - 1
+    clipCurve[i] = Math.tanh(x * 1.8) / Math.tanh(1.8)
+  }
+  const monitorSoftClip = context.createWaveShaper()
+  monitorSoftClip.curve = clipCurve
+  monitorSoftClip.oversample = '2x'
+
+  const monitorGain = context.createGain()
+  monitorGain.channelCount = 2
+  monitorGain.channelCountMode = 'explicit'
+  monitorGain.channelInterpretation = 'speakers'
+  monitorGain.gain.value = monitorOn ? monitorVol : 0
+
+  lastNode.connect(monitorToneNode)
+  monitorToneNode.connect(monitorPreGain)
+  monitorPreGain.connect(monitorSoftClip)
+  monitorSoftClip.connect(monitorGain)
+  monitorGain.connect(context.destination)
+
+  const applyMonitorGain = () => {
+    const target = monitorOn ? monitorVol : 0
+    const now = context.currentTime
+    monitorGain.gain.cancelScheduledValues(now)
+    if (context.state === 'running') {
+      monitorGain.gain.setValueAtTime(monitorGain.gain.value, now)
+      monitorGain.gain.linearRampToValueAtTime(target, now + 0.015)
+    } else {
+      monitorGain.gain.value = target
+    }
+  }
+
+  const onStateChange = () => {
+    if (context.state === 'running') applyMonitorGain()
+  }
+  context.addEventListener('statechange', onStateChange)
+
+  const setMonitorEnabled = (enabled: boolean) => {
+    monitorOn = enabled
+    applyMonitorGain()
+    if (enabled && context.state !== 'running') {
+      void context.resume().then(() => applyMonitorGain()).catch(() => undefined)
+    }
+  }
+
+  const setMonitorVolume = (volume: number) => {
+    monitorVol = Math.max(0, Math.min(2.0, volume))
+    applyMonitorGain()
+  }
+
+  const setMonitorTone = (tone: MonitorToneMode) => {
+    const freq = tone === 'raw' ? 20000 : 4800
+    if (context.state === 'running') {
+      monitorToneNode.frequency.setTargetAtTime(freq, context.currentTime, 0.015)
+    } else {
+      monitorToneNode.frequency.value = freq
+    }
+  }
+
+  const setOutputDevice = async (sinkId: string) => {
+    const sinkCtx = context as SinkCapableAudioContext
+    if (typeof sinkCtx.setSinkId !== 'function') return
+    try {
+      await sinkCtx.setSinkId(sinkId)
+    } catch {
+      if (sinkId) {
+        await sinkCtx.setSinkId('').catch(() => undefined)
+      }
+    }
+  }
+
+  if (options.outputDeviceId) {
+    await setOutputDevice(options.outputDeviceId)
+  }
+
+  const playMonitorTestTone = async () => {
+    if (context.state !== 'running') {
+      await context.resume().catch(() => undefined)
+    }
+    const now = context.currentTime
+    for (const [freq, off] of [
+      [440, 0],
+      [880, 0.12],
+    ] as const) {
+      const osc = context.createOscillator()
+      const g = context.createGain()
+      osc.type = 'sine'
+      osc.frequency.value = freq
+      g.gain.setValueAtTime(0.0001, now + off)
+      g.gain.linearRampToValueAtTime(0.18, now + off + 0.015)
+      g.gain.exponentialRampToValueAtTime(0.0001, now + off + 0.22)
+      osc.connect(g).connect(context.destination)
+      osc.start(now + off)
+      osc.stop(now + off + 0.24)
+    }
+  }
+
   const subscribers = new Set<(packet: AudioFramePacket) => void>()
   let workletNode: AudioWorkletNode | null = null
   let usingWorklet = false
@@ -328,6 +478,11 @@ export async function startGuitarInput(
     monoBus.disconnect()
     inputGain.disconnect()
     highPassNode?.disconnect()
+    context.removeEventListener('statechange', onStateChange)
+    monitorToneNode.disconnect()
+    monitorPreGain.disconnect()
+    monitorSoftClip.disconnect()
+    monitorGain.disconnect()
     analyser.disconnect()
     keepAlive.disconnect()
     stream.getTracks().forEach((t) => t.stop())
@@ -343,6 +498,11 @@ export async function startGuitarInput(
     usingWorklet,
     setChannelMode,
     setGain,
+    setMonitorEnabled,
+    setMonitorVolume,
+    setMonitorTone,
+    setOutputDevice,
+    playMonitorTestTone,
     subscribeFrames,
     stop,
   }

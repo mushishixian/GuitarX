@@ -17,6 +17,7 @@ src-tauri/target/
 src-tauri/gen/
 *.tsbuildinfo
 .vite/
+data/
 
 # Test artifacts
 coverage/

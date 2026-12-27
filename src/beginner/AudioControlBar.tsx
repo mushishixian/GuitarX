@@ -1,13 +1,16 @@
-import { Mic, SlidersHorizontal, Timer, X } from 'lucide-react'
+import { Headphones, Mic, SlidersHorizontal, Timer, Volume2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
-import type { AudioInputDevice, InputChannelMode } from '@/audio/input'
+import type { AudioInputDevice, AudioOutputDevice, InputChannelMode, MonitorToneMode } from '@/audio/input'
 import type { LivePitchSnapshot } from '@/audio/realtimeTracker'
 import { midiToNoteName } from '@/beginner/lessons'
 
 interface AudioControlBarProps {
   devices: AudioInputDevice[]
   deviceId: string
+  outputDevices: AudioOutputDevice[]
+  outputDeviceId: string
+  supportsOutputSelect: boolean
   channelCount: number
   channelMode: InputChannelMode
   gain: number
@@ -23,8 +26,16 @@ interface AudioControlBarProps {
   expectedMidi: number | null
   calibrating: boolean
   latencyCalibHits: number | null // null = idle, 0..6 = hits collected
+  monitorEnabled: boolean
+  monitorVolume: number
+  monitorTone: MonitorToneMode
   onToggleListen: () => void
+  onToggleMonitor: () => void
+  onMonitorVolumeChange: (v: number) => void
+  onMonitorToneChange: (t: MonitorToneMode) => void
   onDeviceChange: (deviceId: string) => void
+  onOutputDeviceChange: (sinkId: string) => void
+  onTestOutputSound: () => void
   onChannelModeChange: (mode: InputChannelMode) => void
   onGainChange: (gain: number) => void
   onNoiseFloorChange: (floor: number) => void
@@ -42,6 +53,9 @@ const CHANNEL_OPTIONS: Array<{ id: InputChannelMode; label: string }> = [
 export default function AudioControlBar({
   devices,
   deviceId,
+  outputDevices,
+  outputDeviceId,
+  supportsOutputSelect,
   channelCount,
   channelMode,
   gain,
@@ -57,8 +71,16 @@ export default function AudioControlBar({
   expectedMidi,
   calibrating,
   latencyCalibHits,
+  monitorEnabled,
+  monitorVolume,
+  monitorTone,
   onToggleListen,
+  onToggleMonitor,
+  onMonitorVolumeChange,
+  onMonitorToneChange,
   onDeviceChange,
+  onOutputDeviceChange,
+  onTestOutputSound,
   onChannelModeChange,
   onGainChange,
   onNoiseFloorChange,
@@ -174,6 +196,21 @@ export default function AudioControlBar({
             {latencyOffsetMs > 0 ? `+${latencyOffsetMs}` : latencyOffsetMs}ms
           </span>
         )}
+
+        <button
+          type="button"
+          onClick={onToggleMonitor}
+          aria-pressed={monitorEnabled}
+          title="实时播放你的输入音频，建议戴耳机 (H)"
+          className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
+            monitorEnabled
+              ? 'bg-[rgb(var(--acc))] text-white shadow-xs'
+              : 'text-[var(--muted)] hover:bg-[var(--panel)] hover:text-[var(--text)]'
+          }`}
+        >
+          <Headphones className="size-3.5" aria-hidden />
+          <span>{monitorEnabled ? '返听开' : '返听'}</span>
+        </button>
 
         <button
           type="button"
@@ -329,6 +366,89 @@ export default function AudioControlBar({
                 {latencyOffsetMs > 0 ? `+${latencyOffsetMs}` : latencyOffsetMs}ms
               </span>
             </label>
+          </div>
+
+          {/* Live Monitor Controls */}
+          <div className="mt-3 flex flex-col gap-2 rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onToggleMonitor}
+                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-medium transition-colors ${
+                  monitorEnabled
+                    ? 'bg-[rgb(var(--acc))] text-white'
+                    : 'border border-[var(--border)] bg-[var(--panel)] text-[var(--text)]'
+                }`}
+              >
+                <Headphones className="size-3.5" aria-hidden />
+                <span>实时返听：{monitorEnabled ? '开启' : '关闭'}</span>
+              </button>
+
+              <label className="flex items-center gap-2">
+                <span>返听音量</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={monitorVolume}
+                  onChange={(e) => onMonitorVolumeChange(Number(e.target.value))}
+                  className="w-20 accent-[rgb(var(--acc))]"
+                />
+                <span className="w-10 tabular-nums">{Math.round(monitorVolume * 100)}%</span>
+              </label>
+
+              <div className="ml-auto flex rounded-lg border border-[var(--border)] bg-[var(--panel)] p-0.5">
+                {([
+                  ['warm', '清音暖色'],
+                  ['raw', '原始 DI'],
+                ] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => onMonitorToneChange(id)}
+                    className={`rounded-md px-2 py-0.5 ${
+                      monitorTone === id
+                        ? 'bg-[rgb(var(--acc)/0.14)] font-semibold text-[rgb(var(--acc))]'
+                        : 'text-[var(--faint)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {supportsOutputSelect && outputDevices.length > 0 && (
+                <select
+                  value={outputDeviceId}
+                  aria-label="输出设备（耳机/音箱）"
+                  onChange={(e) => onOutputDeviceChange(e.target.value)}
+                  className="min-w-40 flex-1 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2 py-1 text-xs text-[var(--text)]"
+                >
+                  <option value="">默认输出设备（系统耳机/扬声器）</option>
+                  {outputDevices.map((d, i) => (
+                    <option key={`${d.deviceId}-${i}`} value={d.deviceId}>
+                      {d.label || `输出设备 ${i + 1}`}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                disabled={!liveRunning}
+                onClick={onTestOutputSound}
+                className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2.5 py-1 text-xs font-medium text-[var(--text)] hover:bg-[var(--track)] disabled:opacity-50"
+              >
+                <Volume2 className="size-3.5 text-[rgb(var(--acc))]" aria-hidden />
+                测试输出声音
+              </button>
+            </div>
+
+            <p className="text-[11px] text-[var(--faint)]">
+              没听到声音？先点「测试输出声音」确认耳机有声，再检查输入声道（Ch1/Ch2）与上方电平条是否跳动。
+            </p>
           </div>
         </div>
       )}

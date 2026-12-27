@@ -7,6 +7,7 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  Sparkles,
   Square,
   Timer,
   Volume2,
@@ -16,10 +17,14 @@ import {
 
 import {
   listAudioInputs,
+  listAudioOutputs,
   startGuitarInput,
+  supportsOutputDeviceSelection,
   type AudioInputDevice,
+  type AudioOutputDevice,
   type GuitarInputHandle,
   type InputChannelMode,
+  type MonitorToneMode,
 } from '@/audio/input'
 import { chooseDetectedPosition, pitchClass, pitchClassesFromSpectrum } from '@/audio/noteTracking'
 import { evaluateChordSpectrum } from '@/audio/polyDetector'
@@ -32,6 +37,7 @@ import {
 } from '@/audio/realtimeTracker'
 import { midiToFrequency } from '@/audio/synth'
 import AudioControlBar from '@/beginner/AudioControlBar'
+import AiCoachDrawer from '@/beginner/AiCoachDrawer'
 import ChordDiagram, { type StringCheckState } from '@/beginner/ChordDiagram'
 import CourseDrawer from '@/beginner/CourseDrawer'
 import EvalReportPanel from '@/beginner/EvalReportPanel'
@@ -109,7 +115,7 @@ interface InlineFeedback {
   text: string
 }
 
-export default function BeginnerPage() {
+export default function BeginnerPage({ onOpenSettings }: { onOpenSettings?: () => void }) {
   const initialPrefs = useMemo(() => loadAudioPrefs(), [])
   const [completedLessons, setCompletedLessons] = useState<string[]>(loadCompleted)
   const [selectedLessonId, setSelectedLessonId] = useState<string>(() => {
@@ -127,6 +133,8 @@ export default function BeginnerPage() {
 
   // Drawer & guide UI states
   const [courseDrawerOpen, setCourseDrawerOpen] = useState<boolean>(false)
+  const [aiDrawerOpen, setAiDrawerOpen] = useState<boolean>(false)
+  const [lessonQaCount, setLessonQaCount] = useState<number>(0)
   const [guideExpanded, setGuideExpanded] = useState<boolean>(true)
 
   // Exercise sub-configurations
@@ -169,12 +177,20 @@ export default function BeginnerPage() {
 
   // Audio device & calibration state
   const [audioDevices, setAudioDevices] = useState<AudioInputDevice[]>([])
+  const [outputDevices, setOutputDevices] = useState<AudioOutputDevice[]>([])
   const [deviceId, setDeviceId] = useState<string>(initialPrefs.deviceId)
+  const [outputDeviceId, setOutputDeviceId] = useState<string>(initialPrefs.outputDeviceId)
+  const supportsOutputSelect = useMemo(() => supportsOutputDeviceSelection(), [])
   const [channelMode, setChannelMode] = useState<InputChannelMode>(initialPrefs.channelMode)
   const [channelCount, setChannelCount] = useState<number>(2)
   const [gain, setGain] = useState<number>(initialPrefs.gain)
   const [noiseFloor, setNoiseFloor] = useState<number>(initialPrefs.noiseFloor)
   const [latencyOffsetMs, setLatencyOffsetMs] = useState<number>(initialPrefs.latencyOffsetMs)
+  const [monitorEnabled, setMonitorEnabled] = useState<boolean>(initialPrefs.monitorEnabled)
+  const [monitorVolume, setMonitorVolume] = useState<number>(initialPrefs.monitorVolume)
+  const [monitorTone, setMonitorTone] = useState<MonitorToneMode>(initialPrefs.monitorTone)
+  const [hasLastTake, setHasLastTake] = useState<boolean>(false)
+  const [replayingTake, setReplayingTake] = useState<boolean>(false)
   const [liveRunning, setLiveRunning] = useState<boolean>(false)
   const [listenStarting, setListenStarting] = useState<boolean>(false)
   const [ctxSuspended, setCtxSuspended] = useState<boolean>(false)
@@ -274,6 +290,7 @@ export default function BeginnerPage() {
   const loopBarIdxRef = useRef(loopBarIdx)
   const loopPassCountRef = useRef(loopPassCount)
   const latencyMsRef = useRef(latencyOffsetMs)
+  const monitorEnabledRef = useRef(monitorEnabled)
   const sessionActiveRef = useRef(sessionActive)
   const cursorRef = useRef(0)
   const attemptsRef = useRef<Map<number, RecordedAttempt>>(new Map())
@@ -301,6 +318,14 @@ export default function BeginnerPage() {
   const switchChallengeActiveRef = useRef(false)
   const switchTimerRef = useRef<number | null>(null)
 
+  // Last-take recording & replay refs
+  const takeChunksRef = useRef<Float32Array[]>([])
+  const takeSampleCountRef = useRef(0)
+  const takeSampleRateRef = useRef(48000)
+  const lastTakeRef = useRef<{ samples: Float32Array; sampleRate: number } | null>(null)
+  const replaySourceRef = useRef<AudioBufferSourceNode | null>(null)
+  const replayCtxRef = useRef<AudioContext | null>(null)
+
   useEffect(() => { notesRef.current = activeNotes }, [activeNotes])
   useEffect(() => { strumEventsRef.current = activeStrumEvents }, [activeStrumEvents])
   useEffect(() => { lessonRef.current = lesson }, [lesson])
@@ -311,6 +336,7 @@ export default function BeginnerPage() {
   useEffect(() => { loopBarIdxRef.current = loopBarIdx }, [loopBarIdx])
   useEffect(() => { loopPassCountRef.current = loopPassCount }, [loopPassCount])
   useEffect(() => { latencyMsRef.current = latencyOffsetMs }, [latencyOffsetMs])
+  useEffect(() => { monitorEnabledRef.current = monitorEnabled }, [monitorEnabled])
   useEffect(() => { sessionActiveRef.current = sessionActive }, [sessionActive])
   useEffect(() => { evalHistoryKeyRef.current = evalHistoryKey }, [evalHistoryKey])
 
@@ -355,6 +381,70 @@ export default function BeginnerPage() {
     setDemoPlaying(false)
   }, [])
 
+  const stopTakeReplay = useCallback(() => {
+    if (replaySourceRef.current) {
+      try {
+        replaySourceRef.current.onended = null
+        replaySourceRef.current.stop()
+        replaySourceRef.current.disconnect()
+      } catch {
+        // ignore already stopped
+      }
+      replaySourceRef.current = null
+    }
+    setReplayingTake(false)
+  }, [])
+
+  const commitLastTake = useCallback(() => {
+    const total = takeSampleCountRef.current
+    const sr = takeSampleRateRef.current
+    if (total < Math.round(sr * 0.25) || takeChunksRef.current.length === 0) return
+    const merged = new Float32Array(total)
+    let off = 0
+    for (const chunk of takeChunksRef.current) {
+      merged.set(chunk, off)
+      off += chunk.length
+    }
+    lastTakeRef.current = { samples: merged, sampleRate: sr }
+    setHasLastTake(true)
+    takeChunksRef.current = []
+    takeSampleCountRef.current = 0
+  }, [])
+
+  const toggleTakeReplay = useCallback(() => {
+    if (replayingTake) {
+      stopTakeReplay()
+      return
+    }
+    const take = lastTakeRef.current
+    if (!take || take.samples.length === 0) return
+    stopDemo()
+    const ctx = handleRef.current?.context ?? replayCtxRef.current ?? new AudioContext()
+    if (!handleRef.current) replayCtxRef.current = ctx
+    void ctx.resume().then(() => {
+      if (!aliveRef.current) return
+      const buf = ctx.createBuffer(1, take.samples.length, take.sampleRate)
+      buf.copyToChannel(new Float32Array(take.samples), 0)
+      const src = ctx.createBufferSource()
+      src.buffer = buf
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.value = 5000
+      const g = ctx.createGain()
+      g.gain.value = Math.max(0.15, Math.min(1.5, monitorVolume))
+      src.connect(lp).connect(g).connect(ctx.destination)
+      src.onended = () => {
+        if (replaySourceRef.current === src) {
+          replaySourceRef.current = null
+          setReplayingTake(false)
+        }
+      }
+      replaySourceRef.current = src
+      setReplayingTake(true)
+      src.start()
+    })
+  }, [monitorVolume, replayingTake, stopDemo, stopTakeReplay])
+
   const playClick = useCallback((atCtxTime: number, accent: boolean) => {
     const ctx = handleRef.current?.context
     if (!ctx || ctx.state !== 'running') return
@@ -373,6 +463,7 @@ export default function BeginnerPage() {
 
   const finalizeSession = useCallback(() => {
     clearTimers()
+    commitLastTake()
     const nowCtx = handleRef.current?.context.currentTime ?? 0
     trackerRef.current?.flush(nowCtx)
     sessionActiveRef.current = false
@@ -461,7 +552,7 @@ export default function BeginnerPage() {
         }
       }, mode === 'speed' ? 450 : 350)
     }
-  }, [clearTimers])
+  }, [clearTimers, commitLastTake])
 
   const handleNoteOnset = useCallback(
     (ev: TrackedNoteOnset) => {
@@ -782,6 +873,10 @@ export default function BeginnerPage() {
             highPassHz: 60,
             fftSize: 4096,
             enableWorklet: true,
+            monitorEnabled: monitorEnabledRef.current,
+            monitorVolume,
+            monitorTone,
+            outputDeviceId,
           })
         } catch (e) {
           const gone =
@@ -797,6 +892,10 @@ export default function BeginnerPage() {
             highPassHz: 60,
             fftSize: 4096,
             enableWorklet: true,
+            monitorEnabled: monitorEnabledRef.current,
+            monitorVolume,
+            monitorTone,
+            outputDeviceId,
           })
         }
       } catch (e) {
@@ -830,6 +929,11 @@ export default function BeginnerPage() {
       void listAudioInputs()
         .then((list) => {
           if (aliveRef.current) setAudioDevices(list)
+        })
+        .catch(() => undefined)
+      void listAudioOutputs()
+        .then((list) => {
+          if (aliveRef.current) setOutputDevices(list)
         })
         .catch(() => undefined)
 
@@ -870,6 +974,12 @@ export default function BeginnerPage() {
 
         tracker.processBlock(pkt.samples, pkt.sampleRate, pkt.audioTimeSec)
 
+        if (sessionActiveRef.current && takeSampleCountRef.current < pkt.sampleRate * 60) {
+          takeChunksRef.current.push(pkt.samples.slice())
+          takeSampleCountRef.current += pkt.samples.length
+          takeSampleRateRef.current = pkt.sampleRate
+        }
+
         const now = performance.now()
         if (now - lastUiPushRef.current < 50) return
         lastUiPushRef.current = now
@@ -897,8 +1007,36 @@ export default function BeginnerPage() {
         }
       })
     },
-    [channelMode, deviceId, gain, handleNoteFinalize, handleNoteOnset, noiseFloor],
+    [channelMode, deviceId, gain, handleNoteFinalize, handleNoteOnset, monitorTone, monitorVolume, noiseFloor, outputDeviceId],
   )
+
+  const handleToggleMonitor = useCallback(() => {
+    const next = !monitorEnabledRef.current
+    monitorEnabledRef.current = next
+    setMonitorEnabled(next)
+    saveAudioPref('monitorEnabled', next)
+    if (!handleRef.current) {
+      void startListen()
+      return
+    }
+    if (next && handleRef.current.context.state === 'suspended') {
+      void handleRef.current.context
+        .resume()
+        .then(() => {
+          if (aliveRef.current) setCtxSuspended(false)
+          handleRef.current?.setMonitorEnabled(next)
+        })
+        .catch(() => undefined)
+    } else {
+      handleRef.current.setMonitorEnabled(next)
+    }
+    if (next) {
+      setFeedback({
+        kind: 'info',
+        text: '实时返听已开启（若无声请点右上角「校准」选输出耳机或点测试输出声音）',
+      })
+    }
+  }, [startListen])
 
   useEffect(() => {
     aliveRef.current = true
@@ -910,8 +1048,10 @@ export default function BeginnerPage() {
       aliveRef.current = false
       clearTimers()
       stopDemo()
+      stopTakeReplay()
       calibTimersRef.current.forEach((id) => window.clearTimeout(id))
       stopListen()
+      void replayCtxRef.current?.close().catch(() => undefined)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -924,8 +1064,12 @@ export default function BeginnerPage() {
   }, [handleNoteOnset, handleNoteFinalize])
 
   const resetSession = useCallback(() => {
+    if (sessionActiveRef.current && takeSampleCountRef.current > 0) {
+      commitLastTake()
+    }
     clearTimers()
     stopDemo()
+    stopTakeReplay()
     sessionActiveRef.current = false
     setSessionActive(false)
     setCountInLeft(0)
@@ -956,7 +1100,7 @@ export default function BeginnerPage() {
         ? first.midi
         : null,
     )
-  }, [clearTimers, stopDemo])
+  }, [clearTimers, commitLastTake, stopDemo, stopTakeReplay])
 
   const startSession = useCallback(
     async (modeOverride?: PracticeMode) => {
@@ -965,6 +1109,8 @@ export default function BeginnerPage() {
       modeRef.current = mode
       setGuideExpanded(false)
       resetSession()
+      takeChunksRef.current = []
+      takeSampleCountRef.current = 0
 
       if (!handleRef.current) {
         await startListen()
@@ -1213,6 +1359,8 @@ export default function BeginnerPage() {
         if (report || simpleSummary) {
           setReport(null)
           setSimpleSummary(null)
+        } else if (aiDrawerOpen) {
+          setAiDrawerOpen(false)
         } else if (courseDrawerOpen) {
           setCourseDrawerOpen(false)
         } else if (sessionActiveRef.current) {
@@ -1230,6 +1378,8 @@ export default function BeginnerPage() {
         else void startSession('follow')
       } else if (e.key === 'l' || e.key === 'L') {
         setAutoLoop((v) => !v)
+      } else if (e.key === 'h' || e.key === 'H') {
+        handleToggleMonitor()
       } else if (e.key === 'd' || e.key === 'D') {
         playDemo()
       } else if (e.key === 'r' || e.key === 'R') {
@@ -1238,6 +1388,8 @@ export default function BeginnerPage() {
         setMetronomeOn((v) => !v)
       } else if (e.key === 'c' || e.key === 'C') {
         setCourseDrawerOpen((v) => !v)
+      } else if (e.key === 'a' || e.key === 'A') {
+        setAiDrawerOpen((v) => !v)
       } else if (e.key === '[') {
         goToPrevLesson()
       } else if (e.key === ']') {
@@ -1246,7 +1398,7 @@ export default function BeginnerPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [courseDrawerOpen, goToNextLesson, goToPrevLesson, playDemo, report, resetSession, simpleSummary, startSession])
+  }, [aiDrawerOpen, courseDrawerOpen, goToNextLesson, goToPrevLesson, handleToggleMonitor, playDemo, report, resetSession, simpleSummary, startSession])
 
   const handleCalibrateNoise = () => {
     if (!liveRunning || calibrating) return
@@ -1485,12 +1637,35 @@ export default function BeginnerPage() {
               <BookOpen className="size-3.5" aria-hidden />
               <span className="hidden sm:inline">教学</span>
             </button>
+
+            {/* Open AI Coach Drawer */}
+            <button
+              type="button"
+              onClick={() => setAiDrawerOpen(true)}
+              title="向 AI 助教提问 (A)"
+              className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors ${
+                aiDrawerOpen
+                  ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.14)] font-medium text-[rgb(var(--acc))]'
+                  : 'border-[var(--border)] bg-[var(--panel)] text-[var(--text)] hover:border-[rgb(var(--acc)/0.6)] hover:bg-[var(--sunken)]'
+              }`}
+            >
+              <Sparkles className="size-3.5 text-[rgb(var(--acc))]" aria-hidden />
+              <span>问 AI</span>
+              {lessonQaCount > 0 && (
+                <span className="rounded-full bg-[rgb(var(--acc)/0.18)] px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-[rgb(var(--acc))]">
+                  {lessonQaCount}
+                </span>
+              )}
+            </button>
           </div>
 
           {/* Right: Compact Audio Status Pill */}
           <AudioControlBar
             devices={audioDevices}
             deviceId={deviceId}
+            outputDevices={outputDevices}
+            outputDeviceId={outputDeviceId}
+            supportsOutputSelect={supportsOutputSelect}
             channelCount={channelCount}
             channelMode={channelMode}
             gain={gain}
@@ -1510,12 +1685,34 @@ export default function BeginnerPage() {
             }
             calibrating={calibrating}
             latencyCalibHits={latencyCalibHits}
+            monitorEnabled={monitorEnabled}
+            monitorVolume={monitorVolume}
+            monitorTone={monitorTone}
             onToggleListen={() => (liveRunning ? stopListen() : void startListen())}
+            onToggleMonitor={handleToggleMonitor}
+            onMonitorVolumeChange={(v) => {
+              setMonitorVolume(v)
+              saveAudioPref('monitorVolume', v)
+              handleRef.current?.setMonitorVolume(v)
+            }}
+            onMonitorToneChange={(t) => {
+              setMonitorTone(t)
+              saveAudioPref('monitorTone', t)
+              handleRef.current?.setMonitorTone(t)
+            }}
             onDeviceChange={(v) => {
               setDeviceId(v)
               saveAudioPref('device', v)
               stopListen()
               void startListen(v)
+            }}
+            onOutputDeviceChange={(sinkId) => {
+              setOutputDeviceId(sinkId)
+              saveAudioPref('outputDevice', sinkId)
+              void handleRef.current?.setOutputDevice(sinkId)
+            }}
+            onTestOutputSound={() => {
+              void handleRef.current?.playMonitorTestTone()
             }}
             onChannelModeChange={(m) => {
               setChannelMode(m)
@@ -2198,6 +2395,26 @@ export default function BeginnerPage() {
               <span>{demoPlaying ? '停止示范' : '示范听音'}</span>
             </button>
 
+            {hasLastTake && (
+              <button
+                type="button"
+                onClick={toggleTakeReplay}
+                className={`flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                  replayingTake
+                    ? 'border-red-500/40 bg-red-500/12 text-red-500'
+                    : 'border-[var(--border2)] bg-[var(--sunken)]/70 text-[var(--text)] hover:bg-[var(--sunken)]'
+                }`}
+                title="回放刚才那一遍你自己的弹奏"
+              >
+                {replayingTake ? (
+                  <Square className="size-3 fill-current" aria-hidden />
+                ) : (
+                  <Play className="size-3 fill-current" aria-hidden />
+                )}
+                <span>{replayingTake ? '停止回放' : '回放刚才'}</span>
+              </button>
+            )}
+
             {lesson.kind !== 'chord_check' && lesson.kind !== 'chord_switch' && (
               <div className="flex items-center gap-1">
                 <button
@@ -2396,7 +2613,7 @@ export default function BeginnerPage() {
             )}
 
             <span className="hidden text-[11px] text-[var(--faint)] xl:inline">
-              Space 开始/停 · L 循环 · D 示范 · R 重置 · C 目录
+              Space 开始/停 · H 返听 · L 循环 · D 示范 · R 重置
             </span>
           </div>
         </div>
@@ -2411,6 +2628,15 @@ export default function BeginnerPage() {
         bpmByLesson={bpmByLesson}
         switchBestMap={switchBestMap}
         onSelectLesson={selectLesson}
+      />
+
+      {/* 4b. Slide-over AI Coach Drawer */}
+      <AiCoachDrawer
+        open={aiDrawerOpen}
+        lesson={lesson}
+        onClose={() => setAiDrawerOpen(false)}
+        onOpenSettings={() => onOpenSettings?.()}
+        onLessonQaCountChange={setLessonQaCount}
       />
 
       {/* 5. Centered Post-Run Result Overlay */}
@@ -2439,6 +2665,9 @@ export default function BeginnerPage() {
                 }}
                 onNextLesson={goToNextLesson}
                 onClose={() => setReport(null)}
+                canReplayTake={hasLastTake}
+                replayingTake={replayingTake}
+                onToggleReplayTake={toggleTakeReplay}
               />
             ) : (
               simpleSummary && (
@@ -2452,6 +2681,9 @@ export default function BeginnerPage() {
                   }}
                   onNextLesson={goToNextLesson}
                   onClose={() => setSimpleSummary(null)}
+                  canReplayTake={hasLastTake}
+                  replayingTake={replayingTake}
+                  onToggleReplayTake={toggleTakeReplay}
                 />
               )
             )}
