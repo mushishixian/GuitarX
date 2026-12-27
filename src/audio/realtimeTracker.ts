@@ -1,0 +1,631 @@
+/**
+ * Pure, low-latency real-time onset + pitch + sustain tracker tailored for
+ * clean DI guitar pickup signals via an external audio interface.
+ *
+ * Kept free of DOM / Web Audio imports so it runs identically in browser
+ * (fed by AudioWorklet chunks) and in Node unit tests.
+ */
+import { detectPitch, fastWindowSize, frequencyToPitch } from './pitch.ts'
+import { detectPolyOnsetPitch } from './polyDetector.ts'
+
+export interface TrackedNoteOnset {
+  /** Monotonic note event ID for pairing with finalize events. */
+  id: number
+  /** Audio-clock timestamp (seconds) of the detected pluck onset. */
+  onsetTimeSec: number
+  /** Detected MIDI note number (null if muted / unclear). */
+  midi: number | null
+  /** Detected fundamental frequency in Hz (octave-folded if applicable). */
+  frequency: number | null
+  /** Note name, e.g. "E2", "B3". */
+  note: string | null
+  /** Cents offset from nearest semitone (or from expected MIDI when provided). */
+  cents: number | null
+  /** Pitch detector clarity (0..1). */
+  clarity: number
+  /** Peak RMS observed during attack window (linear). */
+  peakRms: number
+  /** Peak RMS in dBFS. */
+  peakDb: number
+  /** Whether a strong 2nd-harmonic reading on a wound string was folded down. */
+  octaveFolded: boolean
+  /** Latency from onset detection to commit (ms). */
+  detectLatencyMs: number
+  /** Post-onset PCM window (populated in strumMode for spectrum chord evaluation). */
+  postSamples?: Float32Array
+  /** Sample rate of `postSamples`. */
+  sampleRate?: number
+}
+
+export interface TrackedNoteFinalize {
+  id: number
+  onsetTimeSec: number
+  endTimeSec: number
+  /** Effective ringing duration in milliseconds. */
+  sustainMs: number
+  /** Peak RMS in dBFS across the full note body. */
+  peakDb: number
+  peakRms: number
+  /** Mean pitch clarity across the note body (0..1). */
+  avgClarity: number
+  /** Fraction of note-body frames showing excessive HF noise / buzz (0..1). */
+  buzzRatio: number
+}
+
+export interface LivePitchSnapshot {
+  midi: number
+  frequency: number
+  note: string
+  cents: number
+  clarity: number
+  rms: number
+  dbfs: number
+}
+
+export interface TrackerOptions {
+  /** Minimum RMS to consider as active string signal (default: 0.008). */
+  noiseFloor?: number
+  /** Minimum clarity threshold for pitchy (default: 0.78 for clean DI). */
+  minClarity?: number
+  /** Refractory period after onset before another onset can fire, seconds (default: 0.075). */
+  refractorySec?: number
+  /** Time to skip right after attack before trusting pitch, seconds (default: 0.018). */
+  attackGuardSec?: number
+  /** Max time to wait after onset before emitting an unclear note, seconds (default: 0.17). */
+  maxCommitSec?: number
+  /** Enable polyphonic delta-harmonic detection for overlapping arpeggios. */
+  polyphonicMode?: boolean
+  /** Enable strum mode (longer refractory + postSamples capture for chord spectrum). */
+  strumMode?: boolean
+  /** Optional callbacks. */
+  onOnset?: (event: TrackedNoteOnset) => void
+  onFinalize?: (event: TrackedNoteFinalize) => void
+}
+
+interface PendingNote {
+  id: number
+  onsetTimeSec: number
+  committed: boolean
+  peakRms: number
+  lastActiveSec: number
+  lastStrongSec: number
+  pitchFrames: Array<{ midi: number; frequency: number; clarity: number; octaveFolded: boolean }>
+  claritySum: number
+  clarityCount: number
+  bodyFrames: number
+  buzzFrames: number
+  samplesSinceLastEval: number
+  expectedMidiAtOnset: number | null
+  preBuf: Float32Array | null
+  preRms: number
+}
+
+const RING_SIZE = 24576
+
+function rmsToDb(rms: number): number {
+  return rms > 1e-6 ? 20 * Math.log10(rms) : -120
+}
+
+function midiToFreq(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12)
+}
+
+export class RealtimeGuitarTracker {
+  private ring = new Float32Array(RING_SIZE)
+  private ringPos = 0
+  private ringFilled = 0
+  private scratch = new Float32Array(4096)
+  private scratchFast = new Float32Array(2048)
+  private scratchSmall = new Float32Array(1024)
+
+  private prevSample = 0
+  private prevWinRms = 0
+  private slowWinRms = 0
+  private slowHf = 0
+  private smoothedRms = 0
+  private lastOnsetSec = -10
+  private nextId = 1
+  private active: PendingNote | null = null
+  private expectedMidi: number | null = null
+  private lastLive: LivePitchSnapshot | null = null
+  private liveMissCount = 0
+  private liveSamplesSinceEval = 0
+
+  private noiseFloor: number
+  private minClarity: number
+  private refractorySec: number
+  private attackGuardSec: number
+  private maxCommitSec: number
+  private polyphonicMode: boolean
+  private strumMode: boolean
+  private onOnset?: (event: TrackedNoteOnset) => void
+  private onFinalize?: (event: TrackedNoteFinalize) => void
+
+  constructor(options: TrackerOptions = {}) {
+    this.noiseFloor = options.noiseFloor ?? 0.008
+    this.minClarity = options.minClarity ?? 0.78
+    this.refractorySec = options.refractorySec ?? 0.075
+    this.attackGuardSec = options.attackGuardSec ?? 0.018
+    this.maxCommitSec = options.maxCommitSec ?? 0.17
+    this.polyphonicMode = options.polyphonicMode ?? false
+    this.strumMode = options.strumMode ?? false
+    this.onOnset = options.onOnset
+    this.onFinalize = options.onFinalize
+  }
+
+  setPolyphonicMode(enabled: boolean): void {
+    this.polyphonicMode = enabled
+  }
+
+  setStrumMode(enabled: boolean): void {
+    this.strumMode = enabled
+  }
+
+  setNoiseFloor(floor: number): void {
+    this.noiseFloor = Math.max(0.001, Math.min(0.25, floor))
+  }
+
+  getNoiseFloor(): number {
+    return this.noiseFloor
+  }
+
+  setMinClarity(c: number): void {
+    this.minClarity = Math.max(0.45, Math.min(0.98, c))
+  }
+
+  setExpectedMidi(midi: number | null): void {
+    this.expectedMidi = midi
+  }
+
+  setCallbacks(cbs: {
+    onOnset?: (event: TrackedNoteOnset) => void
+    onFinalize?: (event: TrackedNoteFinalize) => void
+  }): void {
+    this.onOnset = cbs.onOnset
+    this.onFinalize = cbs.onFinalize
+  }
+
+  getLivePitch(): LivePitchSnapshot | null {
+    return this.lastLive
+  }
+
+  getCurrentRms(): number {
+    return this.smoothedRms
+  }
+
+  reset(): void {
+    this.ring.fill(0)
+    this.ringPos = 0
+    this.ringFilled = 0
+    this.prevSample = 0
+    this.prevWinRms = 0
+    this.slowWinRms = 0
+    this.slowHf = 0
+    this.smoothedRms = 0
+    this.lastOnsetSec = -10
+    this.active = null
+    this.lastLive = null
+    this.liveMissCount = 0
+    this.liveSamplesSinceEval = 0
+  }
+
+  /** Flush any ringing note (e.g. when stopping an assessment run). */
+  flush(endTimeSec: number): void {
+    if (this.active) {
+      this.finalizeActive(endTimeSec)
+    }
+  }
+
+  private copyTail(len: number): Float32Array {
+    const n = Math.min(len, this.ringFilled)
+    const dst = n === 1024 ? this.scratchSmall : n === 2048 ? this.scratchFast : n === 4096 ? this.scratch : new Float32Array(n)
+    let idx = (this.ringPos - n + RING_SIZE) % RING_SIZE
+    for (let i = 0; i < n; i++) {
+      dst[i] = this.ring[idx]
+      idx++
+      if (idx >= RING_SIZE) idx = 0
+    }
+    return dst
+  }
+
+  private detectWithExpected(sampleRate: number, expectedMidi: number | null): {
+    midi: number
+    frequency: number
+    cents: number
+    clarity: number
+    note: string
+    octaveFolded: boolean
+  } | null {
+    const targetFreq = expectedMidi !== null ? midiToFreq(expectedMidi) : null
+    const primaryWin = targetFreq ? fastWindowSize(sampleRate, targetFreq) : 2048
+    if (this.ringFilled < 1024) return null
+
+    const tryWindow = (win: number) => {
+      if (this.ringFilled < win) return null
+      return detectPitch(this.copyTail(win), sampleRate, this.minClarity)
+    }
+
+    let res = tryWindow(primaryWin)
+    // Fallback to 4096 if fast window missed or returned weak clarity (catches wrong low strings).
+    if ((!res || res.clarity < 0.82) && primaryWin < 4096 && this.ringFilled >= 4096) {
+      const lowRes = tryWindow(4096)
+      if (lowRes && (!res || lowRes.clarity > res.clarity + 0.03 || (expectedMidi !== null && lowRes.midi === expectedMidi))) {
+        res = lowRes
+      }
+    }
+    if (!res) return null
+
+    let freq = res.frequency
+    let midi = res.midi
+    let octaveFolded = false
+
+    // Wound-string 2nd-harmonic guard: if expecting E2..G3 and detector jumped +12 st, fold safely.
+    if (expectedMidi !== null && expectedMidi <= 55) {
+      const expFreq = midiToFreq(expectedMidi)
+      const centsToDouble = 1200 * Math.log2(freq / (expFreq * 2))
+      if (Math.abs(centsToDouble) <= 45) {
+        freq = freq / 2
+        midi = expectedMidi
+        octaveFolded = true
+      }
+    }
+
+    const mapped = frequencyToPitch(freq)
+    return {
+      midi,
+      frequency: freq,
+      note: mapped.note,
+      cents: mapped.cents,
+      clarity: res.clarity,
+      octaveFolded,
+    }
+  }
+
+  private emitCommit(note: PendingNote, nowSec: number, forcedUnclear: boolean): void {
+    if (note.committed) return
+    note.committed = true
+    const frames = note.pitchFrames
+    if (forcedUnclear || frames.length === 0) {
+      this.onOnset?.({
+        id: note.id,
+        onsetTimeSec: note.onsetTimeSec,
+        midi: null,
+        frequency: null,
+        note: null,
+        cents: null,
+        clarity: 0,
+        peakRms: note.peakRms,
+        peakDb: rmsToDb(note.peakRms),
+        octaveFolded: false,
+        detectLatencyMs: Math.round((nowSec - note.onsetTimeSec) * 1000),
+      })
+      return
+    }
+
+    // Majority vote by MIDI, median frequency of winning frames.
+    const counts = new Map<number, typeof frames>()
+    for (const f of frames) {
+      const arr = counts.get(f.midi)
+      if (arr) arr.push(f)
+      else counts.set(f.midi, [f])
+    }
+    let bestMidi = frames[0].midi
+    let bestGroup = frames
+    for (const [m, arr] of counts) {
+      if (arr.length > bestGroup.length || (m === note.expectedMidiAtOnset && arr.length === bestGroup.length)) {
+        bestMidi = m
+        bestGroup = arr
+      }
+    }
+    if (counts.size === 1) {
+      bestGroup = frames
+      bestMidi = frames[0].midi
+    } else {
+      bestGroup = counts.get(bestMidi) ?? frames
+    }
+    const freqs = bestGroup.map((f) => f.frequency).sort((a, b) => a - b)
+    const medFreq = freqs[Math.floor(freqs.length / 2)]
+    const avgClarity = bestGroup.reduce((a, b) => a + b.clarity, 0) / bestGroup.length
+    const folded = bestGroup.some((f) => f.octaveFolded)
+    const mapped = frequencyToPitch(medFreq)
+    const cents =
+      note.expectedMidiAtOnset !== null && bestMidi === note.expectedMidiAtOnset
+        ? Math.round(1200 * Math.log2(medFreq / midiToFreq(note.expectedMidiAtOnset)))
+        : mapped.cents
+
+    this.onOnset?.({
+      id: note.id,
+      onsetTimeSec: note.onsetTimeSec,
+      midi: bestMidi,
+      frequency: medFreq,
+      note: mapped.note,
+      cents,
+      clarity: avgClarity,
+      peakRms: note.peakRms,
+      peakDb: rmsToDb(note.peakRms),
+      octaveFolded: folded,
+      detectLatencyMs: Math.round((nowSec - note.onsetTimeSec) * 1000),
+    })
+  }
+
+  private finalizeActive(endSec: number): void {
+    const note = this.active
+    if (!note) return
+    this.active = null
+    if (!note.committed) {
+      this.emitCommit(note, endSec, note.pitchFrames.length === 0)
+    }
+    const sustainEnd = Math.max(note.onsetTimeSec, Math.min(endSec, note.lastStrongSec + 0.02))
+    const sustainMs = Math.max(0, Math.round((sustainEnd - note.onsetTimeSec) * 1000))
+    const avgClarity = note.clarityCount > 0 ? note.claritySum / note.clarityCount : 0
+    const buzzRatio = note.bodyFrames > 0 ? note.buzzFrames / note.bodyFrames : 0
+    this.onFinalize?.({
+      id: note.id,
+      onsetTimeSec: note.onsetTimeSec,
+      endTimeSec: endSec,
+      sustainMs,
+      peakDb: rmsToDb(note.peakRms),
+      peakRms: note.peakRms,
+      avgClarity,
+      buzzRatio,
+    })
+  }
+
+  private tailRms(len: number): number {
+    const n = Math.min(len, this.ringFilled)
+    if (n <= 0) return 0
+    let sumSq = 0
+    let idx = (this.ringPos - n + RING_SIZE) % RING_SIZE
+    for (let i = 0; i < n; i++) {
+      const s = this.ring[idx]
+      sumSq += s * s
+      idx++
+      if (idx >= RING_SIZE) idx = 0
+    }
+    return Math.sqrt(sumSq / n)
+  }
+
+  /**
+   * Feed a contiguous block of mono PCM samples.
+   * `chunkEndTimeSec` is the audio-clock timestamp of the LAST sample in `samples`.
+   */
+  processBlock(samples: Float32Array, sampleRate: number, chunkEndTimeSec: number): void {
+    const n = samples.length
+    if (n === 0) return
+
+    let hfSumSq = 0
+    let prev = this.prevSample
+    for (let i = 0; i < n; i++) {
+      const s = samples[i]
+      this.ring[this.ringPos] = s
+      this.ringPos++
+      if (this.ringPos >= RING_SIZE) this.ringPos = 0
+      if (this.ringFilled < RING_SIZE) this.ringFilled++
+      const d = s - prev
+      hfSumSq += d * d
+      prev = s
+    }
+    this.prevSample = prev
+
+    // Use a ~21ms sliding RMS window (1024 samples @ 48kHz) so low-string
+    // waveforms (E2 = 82.4Hz, ~12.1ms period) never ripple into fake onsets.
+    const rmsWin = Math.max(n, Math.round(sampleRate * 0.022))
+    const winRms = this.tailRms(rmsWin)
+    const rms = winRms
+    const hf = Math.sqrt(hfSumSq / n)
+    this.smoothedRms = this.smoothedRms * 0.65 + winRms * 0.35
+
+    const chunkDurSec = n / sampleRate
+    const chunkMidSec = chunkEndTimeSec - chunkDurSec * 0.5
+    const floor = this.noiseFloor
+
+    // Multi-feature onset trigger optimized for clean DI guitar:
+    // 1. Clean start from below noise floor
+    // 2. Clear energy surge above the decaying baseline (new pluck over tail)
+    // 3. Sharp high-frequency attack transient + energy lift (same-note re-pluck)
+    const effectiveRefractory = this.strumMode ? Math.max(this.refractorySec, 0.18) : this.refractorySec
+    const pastRefractory = chunkEndTimeSec - this.lastOnsetSec >= effectiveRefractory
+    const baseline = Math.max(this.slowWinRms, floor * 0.5)
+    const isCleanStart = this.prevWinRms < floor * 0.9 && winRms >= floor
+    const isEnergyJump =
+      winRms > floor * 1.25 &&
+      winRms > this.prevWinRms * 1.18 &&
+      winRms > baseline * 1.48 &&
+      winRms - baseline > floor * 0.9
+    const isTransientSpike =
+      winRms > floor * 1.35 &&
+      winRms > baseline * 1.18 &&
+      hf > Math.max(floor * 0.3, 0.0035) &&
+      hf > this.slowHf * 2.15 &&
+      chunkEndTimeSec - this.lastOnsetSec >= Math.max(effectiveRefractory, 0.1)
+    const isPolyTransient =
+      this.polyphonicMode &&
+      winRms >= floor * 1.2 &&
+      chunkEndTimeSec - this.lastOnsetSec >= 0.095 &&
+      ((hf > Math.max(floor * 0.35, 0.0035) && hf > this.slowHf * 1.48) ||
+        (winRms > this.prevWinRms * 1.12 && winRms > baseline * 1.18 && winRms - baseline > floor * 0.5))
+
+    const onsetFired =
+      pastRefractory && (isCleanStart || isEnergyJump || isTransientSpike || isPolyTransient)
+
+    if (onsetFired) {
+      if (this.active) {
+        this.finalizeActive(chunkMidSec)
+      }
+      this.lastOnsetSec = chunkMidSec
+      const preLen = Math.min(2048, this.ringFilled)
+      const preBuf = this.polyphonicMode && preLen >= 256 ? this.copyTail(preLen).slice() : null
+      const preRms = this.polyphonicMode ? this.tailRms(Math.min(2048, Math.round(sampleRate * 0.045))) : 0
+      this.active = {
+        id: this.nextId++,
+        onsetTimeSec: chunkMidSec,
+        committed: false,
+        peakRms: rms,
+        lastActiveSec: chunkEndTimeSec,
+        lastStrongSec: chunkEndTimeSec,
+        pitchFrames: [],
+        claritySum: 0,
+        clarityCount: 0,
+        bodyFrames: 0,
+        buzzFrames: 0,
+        samplesSinceLastEval: 0,
+        expectedMidiAtOnset: this.expectedMidi,
+        preBuf,
+        preRms,
+      }
+    }
+
+    // Update active note envelope, pitch commit, and sustain/buzz metrics.
+    if (this.active) {
+      const note = this.active
+      const ageSec = chunkEndTimeSec - note.onsetTimeSec
+      if (rms > note.peakRms && ageSec <= 0.14) {
+        note.peakRms = rms
+      }
+      if (rms >= floor) {
+        note.lastActiveSec = chunkEndTimeSec
+      }
+      if (rms >= Math.max(floor * 1.05, note.peakRms * 0.22)) {
+        note.lastStrongSec = chunkEndTimeSec
+      }
+
+      note.samplesSinceLastEval += n
+      const evalInterval = Math.round(sampleRate * 0.012) // ~12ms pitch polling during note
+      if (this.strumMode) {
+        if (!note.committed && ageSec >= 0.075) {
+          note.committed = true
+          const winLen = Math.min(4096, this.ringFilled)
+          const postSamples = winLen >= 512 ? this.copyTail(winLen).slice() : new Float32Array(0)
+          this.onOnset?.({
+            id: note.id,
+            onsetTimeSec: note.onsetTimeSec,
+            midi: null,
+            frequency: null,
+            note: null,
+            cents: null,
+            clarity: 0.9,
+            peakRms: note.peakRms,
+            peakDb: rmsToDb(note.peakRms),
+            octaveFolded: false,
+            detectLatencyMs: Math.round((chunkEndTimeSec - note.onsetTimeSec) * 1000),
+            postSamples,
+            sampleRate,
+          })
+        }
+      } else if (this.polyphonicMode && note.preBuf && note.preRms >= floor * 1.25 && !note.committed) {
+        if (ageSec >= 0.075) {
+          const postLen = Math.min(2048, Math.round(sampleRate * 0.055), this.ringFilled)
+          const postBuf = this.copyTail(postLen)
+          const polyRes = detectPolyOnsetPitch(note.preBuf, postBuf, sampleRate, {
+            expectedMidi: note.expectedMidiAtOnset,
+            minDelta: Math.max(floor * 0.16, 0.0018),
+          })
+          if (polyRes) {
+            note.committed = true
+            const mapped = frequencyToPitch(polyRes.frequency)
+            const clarity = Math.min(0.98, Math.max(0.75, polyRes.confidence))
+            const cents =
+              note.expectedMidiAtOnset !== null && polyRes.midi === note.expectedMidiAtOnset
+                ? Math.round(1200 * Math.log2(polyRes.frequency / midiToFreq(note.expectedMidiAtOnset)))
+                : polyRes.cents
+            note.claritySum += clarity
+            note.clarityCount++
+            this.onOnset?.({
+              id: note.id,
+              onsetTimeSec: note.onsetTimeSec,
+              midi: polyRes.midi,
+              frequency: polyRes.frequency,
+              note: mapped.note,
+              cents,
+              clarity,
+              peakRms: note.peakRms,
+              peakDb: rmsToDb(note.peakRms),
+              octaveFolded: false,
+              detectLatencyMs: Math.round((chunkEndTimeSec - note.onsetTimeSec) * 1000),
+            })
+          } else if (ageSec >= this.maxCommitSec) {
+            this.emitCommit(note, chunkEndTimeSec, true)
+          }
+        }
+      } else if (ageSec >= this.attackGuardSec && note.samplesSinceLastEval >= evalInterval) {
+        note.samplesSinceLastEval = 0
+        const detected = this.detectWithExpected(sampleRate, note.expectedMidiAtOnset)
+
+        if (!note.committed) {
+          if (detected) {
+            note.pitchFrames.push({
+              midi: detected.midi,
+              frequency: detected.frequency,
+              clarity: detected.clarity,
+              octaveFolded: detected.octaveFolded,
+            })
+            const fLen = note.pitchFrames.length
+            const fastSingleClean =
+              detected.clarity >= 0.9 &&
+              ageSec >= 0.028 &&
+              (note.expectedMidiAtOnset === null || detected.midi === note.expectedMidiAtOnset)
+            const twoAgree =
+              fLen >= 2 &&
+              note.pitchFrames[fLen - 1].midi === note.pitchFrames[fLen - 2].midi
+            if (fastSingleClean || twoAgree || fLen >= 4) {
+              this.emitCommit(note, chunkEndTimeSec, false)
+            }
+          } else if (ageSec >= this.maxCommitSec) {
+            this.emitCommit(note, chunkEndTimeSec, true)
+          }
+        } else if (rms >= floor * 1.3) {
+          note.bodyFrames++
+          // Excess HF relative to fundamental body suggests fret buzz / partial mute.
+          if (hf / Math.max(rms, 1e-6) > 0.65 && ageSec > 0.06) {
+            note.buzzFrames++
+          }
+          if (detected) {
+            note.claritySum += detected.clarity
+            note.clarityCount++
+          }
+        }
+      } else if (!note.committed && ageSec >= this.maxCommitSec) {
+        this.emitCommit(note, chunkEndTimeSec, true)
+      }
+
+      // Close note when decayed below floor for 80ms.
+      if (chunkEndTimeSec - note.lastActiveSec >= 0.08 && ageSec >= 0.09) {
+        this.finalizeActive(note.lastActiveSec)
+      }
+    }
+
+    // Live pitch readout (every ~32ms when signal is active).
+    this.liveSamplesSinceEval += n
+    if (this.liveSamplesSinceEval >= Math.round(sampleRate * 0.032)) {
+      this.liveSamplesSinceEval = 0
+      if (rms < floor) {
+        this.liveMissCount++
+        if (this.liveMissCount >= 3) {
+          this.lastLive = null
+        }
+      } else {
+        const det = this.detectWithExpected(sampleRate, this.expectedMidi)
+        if (det) {
+          this.liveMissCount = 0
+          this.lastLive = {
+            midi: det.midi,
+            frequency: det.frequency,
+            note: det.note,
+            cents: det.cents,
+            clarity: det.clarity,
+            rms,
+            dbfs: rmsToDb(rms),
+          }
+        } else {
+          this.liveMissCount++
+          if (this.liveMissCount >= 4) this.lastLive = null
+        }
+      }
+    }
+
+    this.prevWinRms = winRms
+    // Update decaying baselines slowly so real attacks stand out clearly against sustain.
+    this.slowWinRms = winRms > this.slowWinRms ? this.slowWinRms * 0.78 + winRms * 0.22 : this.slowWinRms * 0.94 + winRms * 0.06
+    this.slowHf = hf > this.slowHf ? this.slowHf * 0.78 + hf * 0.22 : this.slowHf * 0.92 + hf * 0.08
+  }
+}

@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Pause, Play, Square } from 'lucide-react'
 
-import ThemeToggle from '@/components/ThemeToggle'
-import AccentPicker from '@/components/AccentPicker'
 
 const ALPHATAB_VERSION = '1.9.0'
 const CDN = `https://cdn.jsdelivr.net/npm/@coderline/alphatab@${ALPHATAB_VERSION}/dist`
@@ -87,10 +85,6 @@ export default function ArrangerPage() {
           <span className="text-[var(--faint)]">工作台 / </span>
           <span className="font-medium text-[var(--text)] dark:text-white">编曲与创作练习</span>
         </p>
-        <span className="ml-auto">
-          <AccentPicker />
-          <ThemeToggle />
-        </span>
       </header>
 
       <main className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-6">

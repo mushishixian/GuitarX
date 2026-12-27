@@ -12,8 +12,8 @@
   --panel: #ffffff;
   --sunken: #f4f4f5;
   --track: #e4e4e7;
-  --border: #e4e4e7;
-  --border2: #d4d4d8;
+  --border: #dcdce3;
+  --border2: #c2c2cc;
   --text: #18181b;
   --muted: #52525b;
   --faint: #71717a;
@@ -26,17 +26,24 @@
   --gauge-label: #71717a;
   --gauge-needle: #3f3f46;
   --gauge-text: #18181b;
+
+  /* Instrument material tokens (light) */
+  --fret-wood: #f3efe8;
+  --fret-wire: #cbd5e1;
+  --nut-fill: #334155;
+  --string-metal: #64748b;
+  --bar-alt: rgba(128, 128, 128, 0.045);
 }
 
 .dark {
   color-scheme: dark;
 
   --bg: #09090b;
-  --panel: #17171a;
-  --sunken: #212125;
-  --track: #3f3f46;
-  --border: #27272a;
-  --border2: #3f3f46;
+  --panel: #141418;
+  --sunken: #1d1d23;
+  --track: #34343d;
+  --border: #2f2f38;
+  --border2: #464654;
   --text: #fafafa;
   --muted: #d4d4d8;
   --faint: #a1a1aa;
@@ -49,6 +56,13 @@
   --gauge-label: #a1a1aa;
   --gauge-needle: #d4d4d8;
   --gauge-text: #fafafa;
+
+  /* Instrument material tokens (dark) */
+  --fret-wood: #1c1917;
+  --fret-wire: #3f3f46;
+  --nut-fill: #e4e4e7;
+  --string-metal: #a1a1aa;
+  --bar-alt: rgba(255, 255, 255, 0.025);
 }
 
 /* Style presets: set as data-style on the accent provider wrapper. */
@@ -69,8 +83,8 @@
   --panel: #262019;
   --sunken: #2e261c;
   --track: #4a3f30;
-  --border: #3d3325;
-  --border2: #57493a;
+  --border: #483c2c;
+  --border2: #635342;
   --text: #f5efe6;
   --muted: #d6cbb8;
   --faint: #a89a85;
@@ -93,8 +107,8 @@
   --panel: #111c2f;
   --sunken: #16263f;
   --track: #2b3f5c;
-  --border: #22354f;
-  --border2: #33496a;
+  --border: #2b4263;
+  --border2: #3d587e;
   --text: #e6eef8;
   --muted: #b8c9dd;
   --faint: #8ba3bf;
@@ -117,10 +131,42 @@
   --panel: #152119;
   --sunken: #1c2e22;
   --track: #2e4636;
-  --border: #243829;
-  --border2: #38543f;
+  --border: #2d4633;
+  --border2: #43644c;
   --text: #e4f0e6;
   --muted: #bcd2c0;
   --faint: #8fae97;
   --ghost: #607a68;
+}
+
+@keyframes gx-pulse-ring {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(1.14);
+    opacity: 0.25;
+  }
+}
+
+@keyframes gx-pop {
+  0% {
+    transform: scale(0.82);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.gx-pulse-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gx-pulse-ring 1.5s ease-in-out infinite;
+}
+
+.gx-pop {
+  animation: gx-pop 0.16s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }

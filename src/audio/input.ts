@@ -6,6 +6,32 @@ export interface AudioInputDevice {
   groupId: string
 }
 
+export type InputChannelMode = 'mix' | 'left' | 'right'
+
+export interface AudioFramePacket {
+  samples: Float32Array
+  sampleRate: number
+  /** AudioContext clock timestamp corresponding to the END of this chunk (seconds). */
+  audioTimeSec: number
+  /** Peak absolute amplitude of this chunk (pre-filter not needed; post-channel/gain). */
+  peak: number
+  /** True when delivered directly by AudioWorklet (zero dropped samples). */
+  usingWorklet: boolean
+}
+
+export interface GuitarInputOptions {
+  /** Which channel of a stereo interface to monitor (default: 'mix'). */
+  channelMode?: InputChannelMode
+  /** Optional software gain multiplier (default: 1). */
+  gain?: number
+  /** Optional high-pass filter cutoff in Hz to remove DC offset/rumble (default: 0 = bypass). */
+  highPassHz?: number
+  /** Analyser FFT size (default: 8192 for Tuner compatibility; pass 4096 for lower latency). */
+  fftSize?: number
+  /** Enable AudioWorklet low-latency chunk streaming (default: true). */
+  enableWorklet?: boolean
+}
+
 /**
  * Enumerate audio input devices. Labels are empty until the browser has
  * granted microphone permission; call this again after starting capture.
@@ -23,27 +49,87 @@ export interface GuitarInputHandle {
   context: AudioContext
   analyser: AnalyserNode
   sampleRate: number
+  channelCount: number
+  usingWorklet: boolean
+  setChannelMode: (mode: InputChannelMode) => void
+  setGain: (gain: number) => void
+  /** Subscribe to contiguous mono PCM chunks on the audio clock. Returns unsubscribe fn. */
+  subscribeFrames: (cb: (packet: AudioFramePacket) => void) => () => void
   stop: () => void
 }
 
+const WORKLET_CODE = `
+class GuitarChunkProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    this.chunkSize = 256
+    this.buf = new Float32Array(this.chunkSize)
+    this.pos = 0
+    this.peak = 0
+  }
+  process(inputs) {
+    const input = inputs[0]
+    if (!input || input.length === 0) return true
+    const ch = input[0]
+    if (!ch || ch.length === 0) return true
+    for (let i = 0; i < ch.length; i++) {
+      const v = ch[i]
+      const a = v < 0 ? -v : v
+      if (a > this.peak) this.peak = a
+      this.buf[this.pos++] = v
+      if (this.pos >= this.chunkSize) {
+        const out = this.buf
+        const endSec = currentTime + (i + 1) / sampleRate
+        this.port.postMessage({ samples: out, audioTimeSec: endSec, peak: this.peak }, [out.buffer])
+        this.buf = new Float32Array(this.chunkSize)
+        this.pos = 0
+        this.peak = 0
+      }
+    }
+    return true
+  }
+}
+registerProcessor('guitarx-chunk-processor', GuitarChunkProcessor)
+`
+
+const workletReadyContexts = new WeakSet<AudioContext>()
+
+async function ensureWorkletModule(context: AudioContext): Promise<boolean> {
+  if (!('audioWorklet' in context) || !context.audioWorklet) return false
+  if (workletReadyContexts.has(context)) return true
+  try {
+    const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' })
+    const url = URL.createObjectURL(blob)
+    try {
+      await context.audioWorklet.addModule(url)
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+    workletReadyContexts.add(context)
+    return true
+  } catch (e) {
+    audioLog('input', 'AudioWorklet unavailable, falling back to rAF', {
+      message: e instanceof Error ? e.message : String(e),
+    })
+    return false
+  }
+}
+
 /**
- * Start capturing a (line-level) guitar input into an AnalyserNode.
+ * Start capturing a (line-level / DI) guitar input with low latency.
  * Browser echo cancellation / noise suppression / AGC are disabled so the
- * DI signal is not mangled. The analyser feeds a zero-gain node into the
- * destination: inaudible, but it keeps Chrome's render graph pulling real-time
- * frames (without it, an unconnected graph can be throttled / starved).
+ * DI signal is untouched. Supports selecting Ch1 (left), Ch2 (right), or mix
+ * for multi-channel audio interfaces, plus optional high-pass filtering and
+ * contiguous AudioWorklet chunk streaming.
  */
-export async function startGuitarInput(deviceId?: string): Promise<GuitarInputHandle> {
+export async function startGuitarInput(
+  deviceId?: string,
+  options: GuitarInputOptions = {},
+): Promise<GuitarInputHandle> {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('当前浏览器不支持 getUserMedia（需要 localhost 或 HTTPS 页面）。')
   }
-  // Create the context synchronously in the click gesture (when there is one)
-  // so a context created before a permission prompt is allowed to run later.
-  // Do NOT await resume(): on an auto-start (no user gesture yet) resume()
-  // stays pending until the first interaction and would block getUserMedia
-  // forever, so capture would never even begin. Fire it and move on;
-  // the caller wakes a suspended context on pointer/key events.
-  const context = new AudioContext()
+  const context = new AudioContext({ latencyHint: 'interactive' })
   void context.resume().catch(() => undefined)
 
   let stream: MediaStream
@@ -54,7 +140,7 @@ export async function startGuitarInput(deviceId?: string): Promise<GuitarInputHa
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
-        channelCount: 1,
+        channelCount: { ideal: 2 },
       },
     })
   } catch (e) {
@@ -65,40 +151,199 @@ export async function startGuitarInput(deviceId?: string): Promise<GuitarInputHa
     void context.close().catch(() => undefined)
     throw e
   }
-  if (context.state === 'suspended') {
-    await context.resume().catch(() => undefined)
-  }
+
+  void context.resume().catch(() => undefined)
+  const track = stream.getAudioTracks()[0]
+  const settings = track?.getSettings()
+  const channelCount = Math.max(1, settings?.channelCount ?? 1)
+
   audioLog('input', 'capture started', {
     deviceId: deviceId ?? '(default)',
     sampleRate: context.sampleRate,
+    channelCount,
     ctxState: context.state,
-    baseLatencyMs: Math.round(context.baseLatency * 1000),
-    trackLabel: stream.getAudioTracks()[0]?.label,
-    settings: stream.getAudioTracks()[0]?.getSettings(),
+    baseLatencyMs: Math.round((context.baseLatency || 0) * 1000),
+    trackLabel: track?.label,
+    settings,
   })
 
   const source = context.createMediaStreamSource(stream)
+  const splitter = context.createChannelSplitter(2)
+  const leftGain = context.createGain()
+  const rightGain = context.createGain()
+  const monoBus = context.createGain()
+  const inputGain = context.createGain()
+  inputGain.gain.value = options.gain ?? 1
+
   const analyser = context.createAnalyser()
-  analyser.fftSize = 8192
-  // Raw time-domain samples for pitch detection (no smoothing).
+  analyser.fftSize = options.fftSize ?? 8192
   analyser.smoothingTimeConstant = 0
-  source.connect(analyser)
+
   const keepAlive = context.createGain()
   keepAlive.gain.value = 0
-  analyser.connect(keepAlive)
+
+  source.connect(splitter)
+  splitter.connect(leftGain, 0)
+  splitter.connect(rightGain, 1)
+  leftGain.connect(monoBus)
+  rightGain.connect(monoBus)
+  monoBus.connect(inputGain)
+
+  let lastNode: AudioNode = inputGain
+  let highPassNode: BiquadFilterNode | null = null
+  if (options.highPassHz && options.highPassHz > 0) {
+    highPassNode = context.createBiquadFilter()
+    highPassNode.type = 'highpass'
+    highPassNode.frequency.value = options.highPassHz
+    highPassNode.Q.value = 0.707
+    lastNode.connect(highPassNode)
+    lastNode = highPassNode
+  }
+
+  lastNode.connect(analyser)
+
+  const setChannelMode = (mode: InputChannelMode) => {
+    if (channelCount < 2) {
+      // Mono device: always route channel 0 so switching never silences input.
+      leftGain.gain.value = 1
+      rightGain.gain.value = 0
+      return
+    }
+    if (mode === 'left') {
+      leftGain.gain.value = 1
+      rightGain.gain.value = 0
+    } else if (mode === 'right') {
+      leftGain.gain.value = 0
+      rightGain.gain.value = 1
+    } else {
+      leftGain.gain.value = 0.707
+      rightGain.gain.value = 0.707
+    }
+  }
+  setChannelMode(options.channelMode ?? 'mix')
+
+  const setGain = (g: number) => {
+    inputGain.gain.value = Math.max(0.1, Math.min(8, g))
+  }
+
+  const subscribers = new Set<(packet: AudioFramePacket) => void>()
+  let workletNode: AudioWorkletNode | null = null
+  let usingWorklet = false
+  let fallbackRaf = 0
+  let fallbackLastTime = 0
+  const fallbackBuf = new Float32Array(analyser.fftSize)
+
+  if (options.enableWorklet !== false) {
+    const ok = await ensureWorkletModule(context)
+    if (ok && context.state !== 'closed') {
+      try {
+        workletNode = new AudioWorkletNode(context, 'guitarx-chunk-processor', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 1,
+          channelCountMode: 'explicit',
+        })
+        lastNode.connect(workletNode)
+        workletNode.connect(keepAlive)
+        usingWorklet = true
+        workletNode.port.onmessage = (ev: MessageEvent<{ samples: Float32Array; audioTimeSec: number; peak: number }>) => {
+          if (subscribers.size === 0) return
+          const packet: AudioFramePacket = {
+            samples: ev.data.samples,
+            sampleRate: context.sampleRate,
+            audioTimeSec: ev.data.audioTimeSec,
+            peak: ev.data.peak,
+            usingWorklet: true,
+          }
+          subscribers.forEach((cb) => cb(packet))
+        }
+      } catch {
+        workletNode = null
+        usingWorklet = false
+      }
+    }
+  }
+
+  if (!workletNode) {
+    analyser.connect(keepAlive)
+  }
   keepAlive.connect(context.destination)
+
+  const startFallbackLoop = () => {
+    if (usingWorklet || fallbackRaf) return
+    fallbackLastTime = context.currentTime
+    const tick = () => {
+      if (stopped || subscribers.size === 0) {
+        fallbackRaf = 0
+        return
+      }
+      fallbackRaf = requestAnimationFrame(tick)
+      const now = context.currentTime
+      const dt = Math.max(0, Math.min(0.1, now - fallbackLastTime))
+      fallbackLastTime = now
+      const n = Math.max(0, Math.min(fallbackBuf.length, Math.round(dt * context.sampleRate)))
+      if (n === 0) return
+      analyser.getFloatTimeDomainData(fallbackBuf)
+      const slice = fallbackBuf.slice(fallbackBuf.length - n)
+      let peak = 0
+      for (let i = 0; i < slice.length; i++) {
+        const a = Math.abs(slice[i])
+        if (a > peak) peak = a
+      }
+      const packet: AudioFramePacket = {
+        samples: slice,
+        sampleRate: context.sampleRate,
+        audioTimeSec: now,
+        peak,
+        usingWorklet: false,
+      }
+      subscribers.forEach((cb) => cb(packet))
+    }
+    fallbackRaf = requestAnimationFrame(tick)
+  }
+
+  const subscribeFrames = (cb: (packet: AudioFramePacket) => void) => {
+    subscribers.add(cb)
+    if (!usingWorklet) startFallbackLoop()
+    return () => {
+      subscribers.delete(cb)
+    }
+  }
 
   let stopped = false
   const stop = () => {
     if (stopped) return
     stopped = true
-    audioLog('input', 'capture stopped', { sampleRate: context.sampleRate })
+    if (fallbackRaf) cancelAnimationFrame(fallbackRaf)
+    subscribers.clear()
+    audioLog('input', 'capture stopped', { sampleRate: context.sampleRate, usingWorklet })
+    if (workletNode) {
+      workletNode.port.onmessage = null
+      workletNode.disconnect()
+    }
     source.disconnect()
+    splitter.disconnect()
+    leftGain.disconnect()
+    rightGain.disconnect()
+    monoBus.disconnect()
+    inputGain.disconnect()
+    highPassNode?.disconnect()
     analyser.disconnect()
     keepAlive.disconnect()
     stream.getTracks().forEach((t) => t.stop())
     void context.close().catch(() => undefined)
   }
 
-  return { stream, context, analyser, sampleRate: context.sampleRate, stop }
+  return {
+    stream,
+    context,
+    analyser,
+    sampleRate: context.sampleRate,
+    channelCount,
+    usingWorklet,
+    setChannelMode,
+    setGain,
+    subscribeFrames,
+    stop,
+  }
 }

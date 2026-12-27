@@ -1,574 +1,273 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AudioWaveform,
-  Bell,
   BookOpen,
-  Cable,
-  ChartColumn,
-  ChevronDown,
-  CircleUserRound,
-  Disc3,
-  Flame,
   Guitar,
   Home,
   Layers,
-  Library,
   Music4,
-  Play,
-  Plus,
-  Search,
-  Settings,
   Timer,
   type LucideIcon,
 } from 'lucide-react'
 
-import ThemeToggle from '@/components/ThemeToggle'
+import { LESSONS, STAGES, getNextRecommendedLesson } from '@/beginner/lessons'
+import { loadAudioPrefs, loadCompleted } from '@/beginner/storage'
 import AccentPicker, { AccentProvider } from '@/components/AccentPicker'
+import Metronome from '@/components/Metronome'
+import ThemeToggle from '@/components/ThemeToggle'
 import ArrangerPage from '@/pages/Arranger'
 import AudioDebugPage from '@/pages/AudioDebug'
 import BeginnerPage from '@/pages/Beginner'
-import Metronome from '@/components/Metronome'
 import TunerPage from '@/pages/Tuner'
 
-const panel = 'rounded-xl border border-[var(--border)]  bg-[var(--panel)] p-4'
+type ViewId = 'home' | 'beginner' | 'tuner' | 'arranger' | 'debug'
 
-function NavItem({
-  icon: Icon,
-  label,
-  en,
-  active = false,
-  dot = false,
-  badge,
-  onClick,
-}: {
-  icon: LucideIcon
-  label: string
-  en: string
-  active?: boolean
-  dot?: boolean
-  badge?: string
-  onClick?: () => void
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left ${
-        active ? 'bg-[var(--track)]  text-[var(--text)] dark:text-white' : 'text-[var(--muted)] hover:bg-[var(--track)] dark:hover:bg-[var(--sunken)]'
-      }`}
-    >
-      <Icon className="size-5 shrink-0" aria-hidden />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm">{label}</span>
-        <span className="block truncate text-[11px] text-[var(--faint)]">{en}</span>
-      </span>
-      {active && badge && (
-        <span className="rounded-md bg-[rgb(var(--acc)/0.2)] px-1.5 py-0.5 text-[10px] font-medium text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]">
-          {badge}
-        </span>
-      )}
-      {dot && <span className="size-2 rounded-full bg-emerald-400" />}
-    </button>
-  )
-}
+const panel = 'rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-5'
 
-function Waveform({
-  seed,
-  bars = 48,
-  className = '',
-  barClass = 'bg-[rgb(var(--acc)/0.7)]',
-}: {
-  seed: number
-  bars?: number
-  className?: string
-  barClass?: string
-}) {
-  const heights = Array.from({ length: bars }, (_, i) => {
-    const v =
-      Math.abs(Math.sin(seed + i * 1.7)) * 0.6 +
-      Math.abs(Math.sin(i * 0.55 + seed * 2)) * 0.4
-    return 15 + v * 85
-  })
-  return (
-    <div className={`flex items-center gap-[2px] ${className}`} aria-hidden>
-      {heights.map((h, i) => (
-        <span
-          key={i}
-          className={`w-[3px] flex-1 rounded-full ${barClass}`}
-          style={{ height: `${h}%` }}
-        />
-      ))}
-    </div>
-  )
-}
+function DashboardView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
+  const completed = useMemo(() => loadCompleted(), [])
+  const audioPrefs = useMemo(() => loadAudioPrefs(), [])
+  const nextLesson = useMemo(() => getNextRecommendedLesson(completed), [completed])
+  const mainline = LESSONS.filter((l) => l.module <= 3)
+  const doneCount = mainline.filter((l) => completed.includes(l.id)).length
+  const pct = Math.round((doneCount / Math.max(1, mainline.length)) * 100)
 
-function TunerGauge() {
-  const cx = 100
-  const cy = 92
-  const ticks = Array.from({ length: 17 }, (_, i) => -20 + i * 2.5)
-  const point = (value: number, r: number) => {
-    const a = (value * 3 * Math.PI) / 180
-    return [cx + r * Math.sin(a), cy - r * Math.cos(a)] as const
-  }
-  return (
-    <svg viewBox="0 0 200 108" className="mx-auto h-16 w-56" aria-hidden>
-      {ticks.map((v) => {
-        const [x1, y1] = point(v, 58)
-        const [x2, y2] = point(v, 68)
-        return (
-          <line
-            key={v}
-            x1={x1}
-            y1={y1}
-            x2={x2}
-            y2={y2}
-            stroke="var(--gauge-tick)"
-            strokeWidth="1.5"
-          />
-        )
-      })}
-      {[-20, -10, 0, 10, 20].map((v) => {
-        const [x, y] = point(v, 80)
-        return (
-          <text
-            key={v}
-            x={x}
-            y={y}
-            textAnchor="middle"
-            fontSize="10"
-            fill="var(--gauge-label)"
-          >
-            {v > 0 ? `+${v}` : v}
-          </text>
-        )
-      })}
-      <line x1={cx} y1={cy} x2={cx} y2={cy - 52} stroke="var(--gauge-needle)" strokeWidth="2.5" />
-      <circle cx={cx} cy={cy} r="5" fill="var(--gauge-label)" />
-    </svg>
-  )
-}
-
-function Fretboard({ className = '' }: { className?: string }) {
-  const strings = [10, 22, 34, 46, 58, 70]
-  const frets = [10, 38, 66, 94, 122]
-  const dots: Array<[number, number]> = [
-    [24, 10],
-    [24, 22],
-    [52, 34],
-    [80, 58],
-    [80, 70],
-    [108, 46],
+  const quickTools: Array<{ label: string; desc: string; view: ViewId; icon: LucideIcon }> = [
+    { label: '智能调音器', desc: '每次练琴前先校对 6 根弦', view: 'tuner', icon: Music4 },
+    { label: '继续入门课', desc: nextLesson.title, view: 'beginner', icon: BookOpen },
+    { label: '谱面同步练习', desc: 'alphaTab 动态光标跟弹', view: 'arranger', icon: Layers },
+    { label: '声卡信号调试', desc: '波形、频谱与增益排查', view: 'debug', icon: AudioWaveform },
   ]
+
   return (
-    <svg viewBox="0 0 132 80" className={className} aria-hidden>
-      {strings.map((y) => (
-        <line key={y} x1="10" y1={y} x2="122" y2={y} stroke="#3f3f46" strokeWidth="1" />
-      ))}
-      {frets.map((x) => (
-        <line key={x} x1={x} y1="10" x2={x} y2="70" stroke="#3f3f46" strokeWidth="1" />
-      ))}
-      {dots.map(([cx, cy], i) => (
-        <circle key={i} cx={cx} cy={cy} r="4.5" fill="var(--gauge-label)" />
-      ))}
-    </svg>
-  )
-}
-
-function ChordDiagram() {
-  const strings = [8, 20, 32, 44, 56, 68]
-  const frets = [16, 38, 60, 82]
-  const dots: Array<[number, number]> = [
-    [49, 8],
-    [49, 20],
-    [27, 44],
-    [16, 68],
-  ]
-  return (
-    <div className="w-24 shrink-0">
-      <div className="mb-1 flex justify-between px-1 text-[10px] text-[var(--faint)]">
-        <span>X</span>
-        <span>G</span>
-        <span>F</span>
-      </div>
-      <svg viewBox="0 0 82 76" className="w-full" aria-hidden>
-        {strings.map((y) => (
-          <line key={y} x1="16" y1={y} x2="82" y2={y} stroke="#3f3f46" />
-        ))}
-        {frets.map((x) => (
-          <line key={x} x1={x} y1="8" x2={x} y2="68" stroke="#3f3f46" />
-        ))}
-        {dots.map(([cx, cy], i) => (
-          <circle key={i} cx={cx} cy={cy} r="4" fill="var(--gauge-needle)" />
-        ))}
-      </svg>
-    </div>
-  )
-}
-
-const weekBars = [
-  { day: 'Mon', h: 45 },
-  { day: 'Tue', h: 62 },
-  { day: 'Wed', h: 52 },
-  { day: 'Thu', h: 34 },
-  { day: 'Fri', h: 55 },
-  { day: 'Sat', h: 85 },
-  { day: 'Sun', h: 48 },
-]
-
-const quickTools = [
-  { label: '和弦字典', en: 'Chord Dictionary' },
-  { label: '智能节拍器', en: 'Metronome' },
-  { label: '拾音灵敏度', en: 'Mic Sensitivity' },
-  { label: '录音回放', en: 'Playback' },
-]
-
-export default function App() {
-  const [view, setView] = useState<'home' | 'tuner' | 'beginner' | 'arranger' | 'debug'>('tuner')
-  return (
-    <AccentProvider>
-    <div className="h-svh overflow-hidden bg-[var(--bg)] text-[var(--text)]  dark:text-[var(--text)]">
-      <div className="flex h-full">
-        {/* Sidebar */}
-        <aside className="sticky top-0 hidden h-svh w-60 shrink-0 flex-col border-r border-[var(--border)]  px-3 py-4 lg:flex">
-          <div className="flex items-center gap-2 px-2">
-            <Guitar className="size-7 text-[rgb(var(--acc))]" aria-hidden />
-            <span>
-              <span className="block font-semibold">GuitarX</span>
-              <span className="block text-[11px] text-[var(--faint)]">吉他智能学习工作台</span>
-            </span>
+    <main className="flex-1 overflow-y-auto p-4 lg:p-8">
+      <div className="mx-auto flex max-w-5xl flex-col gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold">今日练习工作台</h1>
+            <p className="text-sm text-[var(--faint)]">按主线循序渐进，每次只攻克一个小目标</p>
           </div>
-
-          <nav className="mt-6 flex flex-col gap-1">
-            <NavItem
-              icon={Home}
-              label="工作台"
-              en="Dashboard"
-              active={view === 'home'}
-              onClick={() => setView('home')}
-            />
-            <NavItem
-              icon={Music4}
-              label="智能调音器"
-              en="Tuner"
-              dot
-              active={view === 'tuner'}
-              onClick={() => setView('tuner')}
-            />
-            <NavItem
-              icon={BookOpen}
-              label="吉他入门"
-              en="Beginner Course"
-              badge="ACTIVE"
-              active={view === 'beginner'}
-              onClick={() => setView('beginner')}
-            />
-            <NavItem
-              icon={Layers}
-              label="编曲与创作练习"
-              en="Arranger & Practice"
-              active={view === 'arranger'}
-              onClick={() => setView('arranger')}
-            />
-            <NavItem
-              icon={AudioWaveform}
-              label="声卡调试"
-              en="Audio Debug"
-              active={view === 'debug'}
-              onClick={() => setView('debug')}
-            />
-            <NavItem icon={Library} label="和弦与音阶库" en="Chords & Scales" />
-            <NavItem icon={Disc3} label="AI 伴奏练习" en="AI Backing Tracks" />
-            <NavItem icon={ChartColumn} label="练习统计" en="Analytics" />
-            <NavItem icon={Settings} label="设置" en="Settings" />
-          </nav>
-
-          <div className="mt-auto">
-            <Metronome />
-          </div>
-
-          <div className="flex items-center gap-2 px-2 pt-4">
-            <span className="flex size-8 items-center justify-center rounded-full bg-[rgb(var(--acc)/0.3)] text-xs font-semibold">
-              L
+          {audioPrefs.latencyOffsetMs !== 0 && (
+            <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-300">
+              声卡延迟已校准 {audioPrefs.latencyOffsetMs > 0 ? `+${audioPrefs.latencyOffsetMs}` : audioPrefs.latencyOffsetMs}ms
             </span>
-            <span className="flex-1 text-sm">Leon · 专属版</span>
-            <span className="rounded-md bg-[var(--track)]  px-1.5 py-0.5 text-[11px] text-[var(--faint)]">
-              Lv.12
-            </span>
-          </div>
-        </aside>
+          )}
+        </div>
 
-        {/* Main column */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-          {view === 'tuner' ? (
-            <TunerPage />
-          ) : view === 'debug' ? (
-            <AudioDebugPage />
-          ) : view === 'beginner' ? (
-            <BeginnerPage />
-          ) : view === 'arranger' ? (
-            <ArrangerPage />
-          ) : (
-            <>
-          {/* Topbar */}
-          <header className="flex flex-wrap items-center gap-3 border-b border-[var(--border)]  px-4 py-3 lg:px-6">
-            <div className="flex min-w-52 flex-1 items-center gap-2 rounded-lg border border-[var(--border)]  bg-[var(--panel)] px-3 py-2 lg:max-w-md">
-              <Search className="size-4 text-[var(--faint)]" aria-hidden />
-              <input
-                className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--faint)]"
-                placeholder="搜索曲谱、和弦、练习课程..."
-              />
-            </div>
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              <span className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-sm text-emerald-300">
-                <Cable className="size-4" aria-hidden />
-                已连接：Focusrite Scarlett Solo（44.1 kHz）
+        <div className="grid gap-5 lg:grid-cols-2">
+          <section className={`${panel} flex flex-col justify-between`}>
+            <div>
+              <span className="inline-block rounded-full bg-[rgb(var(--acc)/0.14)] px-2.5 py-0.5 text-xs font-semibold text-[rgb(var(--acc))]">
+                推荐下一课 · Stage {nextLesson.module} {STAGES[nextLesson.module].title}
               </span>
-              <span className="flex items-center gap-1.5 rounded-lg border border-[var(--border)]  bg-[var(--panel)] px-3 py-1.5 text-sm text-[var(--muted)]">
-                <Timer className="size-4" aria-hidden />
-                120 BPM · 4/4 拍
-              </span>
-              <span className="flex items-center gap-1.5 rounded-lg border border-orange-500/30 bg-orange-500/10 px-3 py-1.5 text-sm text-orange-300">
-                <Flame className="size-4" aria-hidden />
-                24天连练
-              </span>
-              <AccentPicker />
-              <ThemeToggle />
-              <button type="button" className="rounded-lg p-1.5 text-[var(--faint)] hover:bg-[var(--track)] dark:hover:bg-[var(--sunken)]">
-                <Bell className="size-5" aria-hidden />
-              </button>
-              <button type="button" className="rounded-lg p-1.5 text-[var(--faint)] hover:bg-[var(--track)] dark:hover:bg-[var(--sunken)]">
-                <CircleUserRound className="size-5" aria-hidden />
-              </button>
-            </div>
-          </header>
+              <h2 className="mt-3 text-xl font-bold">{nextLesson.title}</h2>
+              <p className="mt-1.5 text-sm leading-relaxed text-[var(--faint)]">{nextLesson.desc}</p>
 
-          <main className="grid min-h-0 flex-1 gap-3 overflow-y-auto p-4 lg:grid-cols-2 lg:p-5 xl:overflow-visible">
-            {/* Tuner */}
-            <section className={panel}>
-              <div className="mb-2 flex items-center justify-between">
-                <h2 className="font-semibold">智能调音器</h2>
-                <button
-                  type="button"
-                  className="flex items-center gap-1 rounded-md border border-[var(--border)]  bg-[var(--panel)] px-2 py-1 text-xs text-[var(--muted)]"
-                >
-                  440 Hz
-                  <ChevronDown className="size-3.5" aria-hidden />
-                </button>
-              </div>
-              <TunerGauge />
-              <p className="text-center text-sm text-emerald-300">
-                <span className="mr-1.5 inline-block size-2 rounded-full bg-emerald-400 align-middle" />
-                E2 Standard（82.4 Hz）· 音高准确
-              </p>
-              <div className="mt-4 flex justify-center gap-1.5">
-                {['E2', 'A2', 'D3', 'G3', 'B3', 'E4'].map((s) => (
-                  <span
-                    key={s}
-                    className={`rounded-md border px-2.5 py-1 text-sm ${
-                      s === 'E2'
-                        ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.15)] text-[rgb(var(--acc))]'
-                        : 'border-[var(--border)]  bg-[var(--panel)] text-[var(--faint)]'
-                    }`}
-                  >
-                    {s}
-                  </span>
-                ))}
-              </div>
-              <Waveform seed={3} bars={36} className="mx-auto mt-3 h-5 max-w-sm opacity-60" barClass="bg-[var(--bg)]0" />
-            </section>
-
-            {/* Learning path */}
-            <section className={`${panel} flex flex-col`}>
-              <h2 className="font-semibold">今日学习路径</h2>
-              <div className="mt-4 flex flex-1 items-start gap-4">
-                <div className="min-w-0 flex-1">
-                  <p className="font-medium">吉他入门 · 基础指弹 Module 4</p>
-                  <p className="mt-1 text-sm text-[var(--faint)]">大横按和弦与五声音阶入门</p>
-                  <div className="mt-5 flex items-center gap-3">
-                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--track)] ">
-                      <div className="h-full w-[68%] rounded-full bg-[rgb(var(--acc))]" />
-                    </div>
-                    <span className="text-sm text-[var(--faint)]">68%</span>
-                  </div>
+              <div className="mt-6 flex items-center gap-3">
+                <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--track)]">
+                  <div
+                    className="h-full rounded-full bg-[rgb(var(--acc))] transition-all"
+                    style={{ width: `${pct}%` }}
+                  />
                 </div>
-                <Fretboard className="hidden w-44 shrink-0 sm:block" />
+                <span className="text-xs font-semibold tabular-nums text-[var(--muted)]">
+                  主线 {doneCount}/{mainline.length}（{pct}%）
+                </span>
               </div>
+            </div>
+
+            <div className="mt-6 flex flex-wrap gap-2.5">
               <button
                 type="button"
-                className="mt-6 self-start rounded-lg bg-[rgb(var(--acc))] px-6 py-3 text-base font-medium text-white hover:bg-[rgb(var(--acc))]"
+                onClick={() => onNavigate('beginner')}
+                className="rounded-xl bg-[rgb(var(--acc))] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:opacity-90"
               >
-                继续练习
+                立即开始练习
               </button>
-            </section>
+              <button
+                type="button"
+                onClick={() => onNavigate('tuner')}
+                className="rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-4 py-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--track)]"
+              >
+                先调音
+              </button>
+            </div>
+          </section>
 
-            {/* Arranger */}
-            <section className={panel}>
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <h2 className="font-semibold">编曲与创作练习</h2>
-                <div className="flex items-center gap-3">
-                  <label className="flex items-center gap-2 text-xs text-[var(--faint)]">
-                    BPM
-                    <input
-                      type="range"
-                      defaultValue={70}
-                      className="w-24 accent-[rgb(var(--acc))]"
-                      aria-label="BPM"
-                    />
-                  </label>
-                  <span className="flex items-center gap-1.5 rounded-md border border-[var(--border)]  bg-[var(--panel)] px-2 py-1 text-xs">
-                    <span className="size-2 rounded-full bg-red-500" />
-                    Red
-                  </span>
-                </div>
-              </div>
-
-              <div className="relative overflow-hidden rounded-lg border border-[var(--border)] ">
-                <div className="flex justify-between py-1 pl-24 pr-28 text-[10px] text-[var(--faint)]">
-                  <span>0</span>
-                  <span>5:00</span>
-                  <span>10:00</span>
-                  <span>14:30</span>
-                </div>
-                <div className="absolute bottom-0 left-[42%] top-5 w-px bg-[var(--panel)]/80">
-                  <span className="absolute -left-1.5 top-0 size-3 rotate-45 bg-[var(--panel)]" />
-                </div>
-                <div className="divide-y divide-[var(--border)] ">
-                  <div className="flex items-center gap-3 px-3 py-1.5">
-                    <span className="w-20 shrink-0 text-xs">
-                      主音吉他
-                      <span className="block text-[10px] text-[var(--faint)]">Lead</span>
-                    </span>
-                    <Waveform seed={7} className="h-7 flex-1" />
-                  </div>
-                  <div className="flex items-center gap-3 px-3 py-1.5">
-                    <span className="w-20 shrink-0 text-xs">
-                      节奏吉他
-                      <span className="block text-[10px] text-[var(--faint)]">Rhythm</span>
-                    </span>
-                    <Waveform seed={21} className="h-7 flex-1" barClass="bg-[var(--ghost)]" />
-                  </div>
-                  <div className="flex items-center gap-3 px-3 py-1.5">
-                    <span className="w-20 shrink-0 text-xs">
-                      和弦轨道
-                      <span className="block text-[10px] text-[var(--faint)]">Chords: C - G - Am - F</span>
-                    </span>
-                    <div className="flex h-7 flex-1 gap-1">
-                      {[
-                        ['C', 'flex-[2]'],
-                        ['G', 'flex-[3]'],
-                        ['Am', 'flex-[4]'],
-                        ['F', 'flex-[3]'],
-                      ].map(([label, flex]) => (
-                        <span
-                          key={label}
-                          className={`${flex} flex items-center rounded bg-indigo-500/50 px-2 text-sm`}
-                        >
-                          {label}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-                <div className="absolute bottom-2 right-2">
-                  <ChordDiagram />
-                </div>
-              </div>
-
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button type="button" className="flex items-center gap-1.5 rounded-lg border border-[var(--border)]  bg-[var(--panel)] px-3 py-1.5 text-sm">
-                  <Play className="size-4" aria-hidden />
-                  播放
-                </button>
-                <button type="button" className="flex items-center gap-1.5 rounded-lg border border-[var(--border)]  bg-[var(--panel)] px-3 py-1.5 text-sm">
-                  <span className="size-2.5 rounded-full bg-red-500" />
-                  录音
-                </button>
-                <button type="button" className="flex items-center gap-1.5 rounded-lg border border-[var(--border)]  bg-[var(--panel)] px-3 py-1.5 text-sm">
-                  <AudioWaveform className="size-4" aria-hidden />
-                  生成伴奏
-                </button>
-                <button type="button" className="flex items-center gap-1.5 rounded-lg border border-[var(--border)]  bg-[var(--panel)] px-3 py-1.5 text-sm">
-                  <Plus className="size-4" aria-hidden />
-                  添加轨道
-                </button>
-              </div>
-            </section>
-
-            {/* AI backing tracks */}
-            <section className={panel}>
-              <h2 className="font-semibold">AI 伴奏练习</h2>
-              <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                {[
-                  { title: 'Blues in A minor', bpm: '96 BPM, 4/4', speed: '1.0x' },
-                  { title: 'Pop Ballad in C', bpm: '74 BPM', speed: '1.0x' },
-                ].map((track) => (
-                  <div key={track.title} className="rounded-xl border border-[var(--border)]  bg-[var(--sunken)]  p-4">
-                    <p className="font-medium">{track.title}</p>
-                    <p className="mt-0.5 text-sm text-[var(--faint)]">{track.bpm}</p>
-                    <div className="mt-4 flex items-center gap-3">
-                      <button
-                        type="button"
-                        className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[rgb(var(--acc))] text-white hover:bg-[rgb(var(--acc))]"
-                      >
-                        <Play className="size-4 fill-current" aria-hidden />
-                      </button>
-                      <input type="range" defaultValue={60} className="min-w-0 flex-1 accent-[rgb(var(--acc))]" aria-label={`${track.title} 速度`} />
-                      <span className="text-sm text-[var(--muted)]">{track.speed}</span>
-                      <span className="rounded-md bg-[var(--track)]  px-1.5 py-0.5 text-[11px] text-[var(--faint)]">
-                        初级/中级
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            {/* Practice stats */}
-            <section className={panel}>
-              <h2 className="font-semibold">练习时长统计</h2>
-              <div className="mt-3 flex items-end justify-between gap-6">
-                <div>
-                  <p className="text-sm text-[var(--muted)]">
-                    今天已练习 <span className="text-xl font-semibold text-[var(--text)] dark:text-white">52</span> 分钟
-                  </p>
-                  <p className="mt-1 text-sm text-[var(--faint)]">目标 45 分钟</p>
-                </div>
-                <div className="flex items-end gap-3" aria-hidden>
-                  {weekBars.map((b) => (
-                    <div key={b.day} className="flex flex-col items-center gap-1.5">
-                      <span
-                        className={`w-3 rounded-t ${b.day === 'Sat' ? 'bg-[rgb(var(--acc))]' : 'bg-[var(--ghost)] '}`}
-                        style={{ height: `${Math.round(b.h * 0.7)}px` }}
-                      />
-                      <span className="text-[11px] text-[var(--faint)]">{b.day}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </section>
-
-            {/* Quick tools */}
-            <section className={panel}>
-              <h2 className="font-semibold">快速工具</h2>
-              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {quickTools.map((tool) => (
+          <section className={panel}>
+            <h2 className="text-base font-bold">快速入口</h2>
+            <p className="mt-0.5 text-xs text-[var(--faint)]">
+              推荐节奏：先调音 → 跟弹学懂 → 稳拍验收 → 遇到无信号再看声卡调试
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-3">
+              {quickTools.map((tool) => {
+                const Icon = tool.icon
+                return (
                   <button
                     key={tool.label}
                     type="button"
-                    className="rounded-xl border border-[var(--border)]  bg-[var(--sunken)]  px-3 py-4 text-sm hover:bg-[var(--track)] dark:hover:bg-[var(--sunken)]"
+                    onClick={() => onNavigate(tool.view)}
+                    className="flex flex-col items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--sunken)]/70 p-3.5 text-left transition-colors hover:border-[rgb(var(--acc)/0.5)] hover:bg-[var(--sunken)]"
                   >
-                    {tool.label}
-                    <span className="mt-1 block text-[11px] text-[var(--faint)]">{tool.en}</span>
+                    <Icon className="size-5 text-[rgb(var(--acc))]" aria-hidden />
+                    <div>
+                      <span className="block text-sm font-semibold">{tool.label}</span>
+                      <span className="mt-0.5 block truncate text-[11px] text-[var(--faint)]">{tool.desc}</span>
+                    </div>
                   </button>
-                ))}
-              </div>
-            </section>
-          </main>
-            </>
-          )}
+                )
+              })}
+            </div>
+          </section>
         </div>
       </div>
-    </div>
+    </main>
+  )
+}
+
+export default function App() {
+  const [view, setView] = useState<ViewId>('beginner')
+  const [metronomeOpen, setMetronomeOpen] = useState(false)
+  const metRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!metronomeOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (metRef.current && !metRef.current.contains(e.target as Node)) {
+        setMetronomeOpen(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMetronomeOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [metronomeOpen])
+
+  const navItems: Array<{ id: ViewId; icon: LucideIcon; label: string }> = [
+    { id: 'beginner', icon: BookOpen, label: '吉他入门' },
+    { id: 'tuner', icon: Music4, label: '调音器' },
+    { id: 'arranger', icon: Layers, label: '谱面同步' },
+    { id: 'debug', icon: AudioWaveform, label: '声卡调试' },
+    { id: 'home', icon: Home, label: '工作台' },
+  ]
+
+  return (
+    <AccentProvider>
+      <div className="flex h-svh flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+        {/* Global Top Navigation Bar (54px) */}
+        <header className="relative z-30 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--panel)]/95 px-4 backdrop-blur lg:px-6">
+          {/* Brand */}
+          <button
+            type="button"
+            onClick={() => setView('beginner')}
+            className="flex items-center gap-2 text-left"
+          >
+            <span className="flex size-8 items-center justify-center rounded-lg bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
+              <Guitar className="size-5" aria-hidden />
+            </span>
+            <span className="font-bold tracking-tight">GuitarX</span>
+          </button>
+
+          {/* Center Segmented Nav */}
+          <nav
+            className="hidden items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--sunken)]/70 p-1 md:flex"
+            aria-label="主导航"
+          >
+            {navItems.map((item) => {
+              const Icon = item.icon
+              const active = view === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setView(item.id)}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs transition-colors ${
+                    active
+                      ? 'bg-[var(--panel)] font-semibold text-[rgb(var(--acc))] shadow-sm'
+                      : 'text-[var(--muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  <Icon className="size-3.5" aria-hidden />
+                  <span>{item.label}</span>
+                </button>
+              )
+            })}
+          </nav>
+
+          {/* Right Global Controls */}
+          <div className="flex items-center gap-2">
+            <div className="relative" ref={metRef}>
+              <button
+                type="button"
+                onClick={() => setMetronomeOpen((v) => !v)}
+                aria-expanded={metronomeOpen}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  metronomeOpen
+                    ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] text-[rgb(var(--acc))]'
+                    : 'border-[var(--border)] bg-[var(--panel)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                }`}
+              >
+                <Timer className="size-3.5" aria-hidden />
+                <span className="hidden sm:inline">节拍器</span>
+              </button>
+              {metronomeOpen && (
+                <div className="absolute right-0 top-full z-50 mt-2 w-64 rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-2 shadow-2xl">
+                  <Metronome />
+                </div>
+              )}
+            </div>
+            <AccentPicker />
+            <ThemeToggle />
+          </div>
+        </header>
+
+        {/* Main Content */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {view === 'tuner' ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              <TunerPage onGoPractice={() => setView('beginner')} />
+            </div>
+          ) : view === 'debug' ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              <AudioDebugPage />
+            </div>
+          ) : view === 'beginner' ? (
+            <BeginnerPage />
+          ) : view === 'arranger' ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              <ArrangerPage />
+            </div>
+          ) : (
+            <DashboardView onNavigate={setView} />
+          )}
+        </div>
+
+        {/* Mobile Bottom Nav */}
+        <nav className="flex shrink-0 items-center justify-around border-t border-[var(--border)] bg-[var(--panel)] px-1 py-1 md:hidden">
+          {navItems.slice(0, 4).map((item) => {
+            const Icon = item.icon
+            const active = view === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setView(item.id)}
+                className={`flex min-h-11 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] ${
+                  active ? 'font-semibold text-[rgb(var(--acc))]' : 'text-[var(--faint)]'
+                }`}
+              >
+                <Icon className="size-4" aria-hidden />
+                <span>{item.label}</span>
+              </button>
+            )
+          })}
+        </nav>
+      </div>
     </AccentProvider>
   )
 }

@@ -1,1578 +1,2463 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AudioLines,
-  Bell,
-  Check,
-  Lock,
-  ChevronDown,
-  CircleUserRound,
-  Mic,
-  Pause,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Menu,
   Play,
   Repeat,
+  RotateCcw,
+  Square,
+  Timer,
+  Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react'
 
-import { adaptiveWindowSize, detectPitch, frequencyToPitch } from '@/audio/pitch'
-import { startGuitarInput, type GuitarInputHandle } from '@/audio/input'
-import { detectChordName, scalePitchClasses } from '@/music/theory'
+import {
+  listAudioInputs,
+  startGuitarInput,
+  type AudioInputDevice,
+  type GuitarInputHandle,
+  type InputChannelMode,
+} from '@/audio/input'
+import { chooseDetectedPosition, pitchClass, pitchClassesFromSpectrum } from '@/audio/noteTracking'
+import { evaluateChordSpectrum } from '@/audio/polyDetector'
 import { playNotes } from '@/audio/playback'
+import {
+  RealtimeGuitarTracker,
+  type LivePitchSnapshot,
+  type TrackedNoteFinalize,
+  type TrackedNoteOnset,
+} from '@/audio/realtimeTracker'
 import { midiToFrequency } from '@/audio/synth'
-import ThemeToggle from '@/components/ThemeToggle'
-import AccentPicker from '@/components/AccentPicker'
+import AudioControlBar from '@/beginner/AudioControlBar'
+import ChordDiagram, { type StringCheckState } from '@/beginner/ChordDiagram'
+import CourseDrawer from '@/beginner/CourseDrawer'
+import EvalReportPanel from '@/beginner/EvalReportPanel'
+import Fretboard, { type DetectedMarker, type LabelMode } from '@/beginner/Fretboard'
+import LessonGuidePanel from '@/beginner/LessonGuidePanel'
+import RunSummaryCard from '@/beginner/RunSummaryCard'
+import TabStaff from '@/beginner/TabStaff'
+import {
+  evaluateExercise,
+  evaluateSimpleRun,
+  evaluateStrumRun,
+  type EvalReport,
+  type RecordedAttempt,
+  type SimpleRunSummary,
+  type StrumAttemptRecord,
+} from '@/beginner/evaluation'
+import {
+  F532132_PRESETS,
+  LESSONS,
+  OPEN_CHORDS,
+  OPEN_MIDI,
+  PATTERN_STARTS,
+  SCALES,
+  SPIDER_PATTERNS,
+  beatOf,
+  build532132Notes,
+  build53231323Notes,
+  buildChordCheckNotes,
+  buildSpiderNotes,
+  buildStrumEvents,
+  buildTravisNotes,
+  generateScaleNotes,
+  getNextRecommendedLesson,
+  leftFingerFor,
+  midiToNoteName,
+  midiToPcName,
+  type F532132PresetId,
+  type Lesson,
+  type PracticeMode,
+  type PracticeNote,
+  type ScaleId,
+  type SpiderPatternId,
+  type StrumBeat,
+  type TravisStepId,
+} from '@/beginner/lessons'
+import {
+  appendEvalHistory,
+  loadAudioPrefs,
+  loadBpmMap,
+  loadCompleted,
+  loadEvalHistory,
+  loadLastLessonId,
+  loadSwitchBest,
+  saveAudioPref,
+  saveBpmMap,
+  saveCompleted,
+  saveLastLessonId,
+  saveSwitchBest,
+  type EvalHistoryItem,
+} from '@/beginner/storage'
 
-// Open-string MIDI notes, low E (6弦) to high E (1弦).
-const OPEN_MIDI = [40, 45, 50, 55, 59, 64]
-const DISPLAY_LABELS = ['E', 'B', 'G', 'D', 'A', 'E'] // top (1弦) -> bottom (6弦)
-const PATTERN_STARTS = [5, 8, 10, 12, 3]
-
-const SCALES = [
-  { id: 'all', label: '全部音阶', name: 'A小调五声音阶 (A Minor Pentatonic)', tonalName: 'A minor pentatonic' },
-  { id: 'pent', label: '五声音阶 (Pentatonic)', name: 'A小调五声音阶 (A Minor Pentatonic)', tonalName: 'A minor pentatonic' },
-  { id: 'major', label: '自然大调 (Major)', name: 'A自然大调 (A Major)', tonalName: 'A major' },
-  { id: 'minor', label: '自然小调 (Minor)', name: 'A自然小调 (A Natural Minor)', tonalName: 'A minor' },
-  { id: 'blues', label: '布鲁斯音阶 (Blues)', name: 'A布鲁斯音阶 (A Blues)', tonalName: 'A blues' },
-  { id: 'caged', label: 'CAGED指型', name: 'A小调五声音阶 · CAGED指型', tonalName: 'A minor pentatonic' },
-].map((s) => ({ ...s, pcs: scalePitchClasses(s.tonalName) }))
-
-type ScaleId = (typeof SCALES)[number]['id']
-type PracticeMode = 'follow' | 'speed' | 'sight'
-
-interface ScaleNote {
-  midi: number
-  fret: number
-  /** 0 = 6弦 (low E) ... 5 = 1弦 (high E) */
-  stringIdx: number
-  /** right-hand finger: p (thumb), i, m, a */
-  finger?: string
-  /** beat offset within the loop (quarter = 1); same-beat notes sound together */
-  beat?: number
-  /** bass (thumb) vs melody voice, for volume-balance feedback */
-  voice?: 'bass' | 'treble'
-  accent?: boolean
-  /** explicit left-hand finger 1-4; falls back to position heuristic when unset */
-  leftFinger?: number
-}
-
-function voiceOf(note: ScaleNote): 'bass' | 'treble' {
-  return note.voice ?? (note.finger === 'p' ? 'bass' : 'treble')
-}
-
-/** Beat of a note; lessons without explicit beats are eighth-note sequences. */
-function beatOf(note: ScaleNote, idx: number): number {
-  return note.beat ?? idx * 0.5
-}
-
-/** Fingerstyle main path: 4 stages. The scale lesson is an elective side-lab, not on this path. */
-const STAGES = [
-  { title: '触弦与定置', goal: '右手四指各守一弦，拇指与高音指互不干扰' },
-  { title: '拇指独立 · Travis 入门', goal: '拇指稳走低音，高音指只管分解，眼睛不用看右手' },
-  { title: '开放和弦分解伴奏', goal: '左手换指型、右手图案不变，四个和弦连成循环' },
-  { title: '双层与小品', goal: '低音打底 + 无名指旋律，完整弹一首短曲（即将推出）' },
-] as const
-
-function n(stringIdx: number, fret: number, finger: string, extra?: Partial<ScaleNote>): ScaleNote {
-  return { midi: OPEN_MIDI[stringIdx] + fret, fret, stringIdx, finger, ...extra }
-}
-
-interface Lesson {
-  id: string
-  module: number
-  title: string
-  desc: string
-  targetBpm: number
-  pass: string
-  tips?: string[]
-  scale?: boolean
-  /** warmup item: always available, not required to unlock the next lesson */
-  warmup?: boolean
-  /** elective side-lab lesson: always available, off the main path */
-  elective?: boolean
-  /** generated from OPEN_CHORDS × selected arpeggio pattern over `progression` */
-  chordArp?: boolean
-  progression?: string[]
-  notes?: ScaleNote[]
-  locked?: boolean
-}
-
-/** Open chords: frets/fingers indexed by stringIdx (0 = 6弦 low E), null = muted. */
-interface ChordShape {
-  name: string
-  frets: Array<number | null>
-  fingers: Array<number | null>
-}
-
-const OPEN_CHORDS: ChordShape[] = [
-  { name: 'Em', frets: [0, 2, 2, 0, 0, 0], fingers: [null, 2, 3, null, null, null] },
-  { name: 'Am', frets: [null, 0, 2, 2, 1, 0], fingers: [null, null, 2, 3, 1, null] },
-  { name: 'C', frets: [null, 3, 0, 0, 1, 0], fingers: [null, 3, null, null, 1, null] },
-  { name: 'G', frets: [3, 2, 0, 0, 0, 3], fingers: [1, 2, null, null, null, 4] },
-  { name: 'D', frets: [null, null, 0, 2, 3, 2], fingers: [null, null, null, 1, 3, 2] },
-  { name: 'Dm', frets: [null, null, 0, 2, 3, 1], fingers: [null, null, null, 2, 3, 1] },
-]
-
-type ArpPatternId = 'pima' | 'waltz' | 'travis'
-
-const ARP_PATTERNS: Array<{ id: ArpPatternId; label: string; beatsPerBar: number }> = [
-  { id: 'pima', label: '分解伴奏 p-i-m-a（4/4）', beatsPerBar: 4 },
-  { id: 'waltz', label: '华尔兹分解（3/4）', beatsPerBar: 3 },
-  { id: 'travis', label: 'Travis 交替低音（4/4）', beatsPerBar: 4 },
-]
-
-/** One bar of arpeggiated notes for a chord, starting at `startBeat`. */
-function chordArpBar(chord: ChordShape, pattern: ArpPatternId, startBeat: number): ScaleNote[] {
-  const root = chord.frets.findIndex((f) => f !== null)
-  const otherBass = root + 1 < 6 && chord.frets[root + 1] !== null ? root + 1 : root
-  const at = (stringIdx: number, finger: string, beatOff: number, accent = false): ScaleNote | null => {
-    const fret = chord.frets[stringIdx]
-    if (fret === null || fret === undefined) return null
-    return n(stringIdx, fret, finger, {
-      beat: startBeat + beatOff,
-      voice: finger === 'p' ? 'bass' : 'treble',
-      accent,
-      leftFinger: chord.fingers[stringIdx] ?? undefined,
-    })
-  }
-  const slots: Array<[number, string, number, boolean?]> =
-    pattern === 'waltz'
-      ? [
-          [root, 'p', 0, true],
-          [3, 'i', 0.5],
-          [4, 'm', 1],
-          [5, 'a', 1.5, true],
-          [4, 'm', 2],
-          [3, 'i', 2.5],
-        ]
-      : pattern === 'travis'
-        ? [
-            [root, 'p', 0, true],
-            [3, 'i', 0.5],
-            [otherBass, 'p', 1],
-            [4, 'm', 1.5],
-            [5, 'a', 2, true],
-            [3, 'i', 2.5],
-            [otherBass, 'p', 3],
-            [4, 'm', 3.5],
-          ]
-        : [
-            [root, 'p', 0, true],
-            [3, 'i', 0.5],
-            [4, 'm', 1],
-            [5, 'a', 1.5, true],
-            [root, 'p', 2],
-            [3, 'i', 2.5],
-            [4, 'm', 3],
-            [5, 'a', 3.5, true],
-          ]
-  return slots
-    .map(([s, f, b, a]) => at(s, f, b, a))
-    .filter((x): x is ScaleNote => x !== null)
-}
-
-function chordArpNotes(progression: string[], pattern: ArpPatternId): ScaleNote[] {
-  const beatsPerBar = ARP_PATTERNS.find((p) => p.id === pattern)?.beatsPerBar ?? 4
-  return progression.flatMap((name, i) => {
-    const chord = OPEN_CHORDS.find((c) => c.name === name)
-    return chord ? chordArpBar(chord, pattern, i * beatsPerBar) : []
-  })
-}
-
-/** Am shape notes used by the Travis scaffold lessons (root A string, other bass E on D string 2nd fret). */
-const amChord = OPEN_CHORDS.find((c) => c.name === 'Am')!
-
-const LESSONS: Lesson[] = [
-  {
-    id: 'm0-l1',
-    module: 0,
-    warmup: true,
-    title: '空弦 i–m 交替热身',
-    desc: '坐姿稳定，手腕放松；食指与中指交替弹空弦，从 6 弦走到 1 弦再返回，先求均匀不求快。',
-    targetBpm: 60,
-    pass: '上下行弹完无误音，偏差 ±35 音分内',
-    tips: ['指尖触弦，靠手指第一个关节发力，不要点头', 'i、m 音量尽量一致，慢就是快'],
-    notes: [0, 1, 2, 3, 4, 5, 4, 3, 2, 1].map((s, i) => n(s, 0, i % 2 === 0 ? 'i' : 'm')),
-  },
-  {
-    id: 'm0-l2',
-    module: 0,
-    title: '右手定置 p-i-m-a 空弦分解',
-    desc: '定置：拇指悬在 5 弦，食指落在 3 弦、中指 2 弦、无名指 1 弦上方待命，依次弹响建立四指分工。',
-    targetBpm: 60,
-    pass: '一轮 8 个音完整弹完，节奏不断',
-    tips: ['拇指靠侧面发力，不要整只手晃', '无名指最弱，单独慢练多弹几遍', '弹完手指停回定置位置，不要满场跑'],
-    notes: [n(1, 0, 'p'), n(3, 0, 'i'), n(4, 0, 'm'), n(5, 0, 'a'), n(1, 0, 'p'), n(3, 0, 'i'), n(4, 0, 'm'), n(5, 0, 'a')],
-  },
-  {
-    id: 'm0-l3',
-    module: 0,
-    title: 'i–m–a 高音弦滚动',
-    desc: '食指、中指、无名指依次在 3–2–1 弦滚动：i 落 3 弦、m 落 2 弦、a 落 1 弦，模拟指弹伴奏的高音层。',
-    targetBpm: 60,
-    pass: '滚动两轮不断拍，a 音清晰不断线',
-    tips: ['每根手指只弹自己负责的那根弦', '无名指发力靠第一个关节，和 i、m 一样独立'],
-    notes: [
-      n(3, 0, 'i'), n(4, 0, 'm'), n(5, 0, 'a', { accent: true }),
-      n(3, 0, 'i'), n(4, 0, 'm'), n(5, 0, 'a', { accent: true }),
-    ],
-  },
-  {
-    id: 'm0-l4',
-    module: 0,
-    title: 'p–a 捏音（同拍双音）',
-    desc: '拇指弹 5 弦与无名指弹 1 弦同一拍一起响（pinch）：判定认可一组里的任一音高，重点是两指同时落下。',
-    targetBpm: 60,
-    pass: '连续 6 次捏音两指齐落，节奏不断',
-    tips: ['拇指与无名指像捏住一样同时发力', '高音 1 弦不要抢拍，低音先落一点点即可'],
-    notes: [0, 1, 2].flatMap((bar) => [
-      n(1, 0, 'p', { beat: bar * 2, voice: 'bass', accent: true }),
-      n(5, 0, 'a', { beat: bar * 2, voice: 'treble', accent: true }),
-      n(0, 0, 'p', { beat: bar * 2 + 1, voice: 'bass' }),
-      n(4, 0, 'm', { beat: bar * 2 + 1, voice: 'treble' }),
-    ]),
-  },
-  {
-    id: 'm1-l1',
-    module: 1,
-    title: 'i–m 交替单音（1 弦）',
-    desc: '只在 1 弦上用食指和中指交替弹 5 品与 8 品两个音，练到不需要看手指的交替速度。',
-    targetBpm: 72,
-    pass: '交替一轮不断拍，误音率 <10%',
-    tips: ['弹完一根手指立刻停回弦上方待命', '不要用手腕画圈，手指独立运动'],
-    notes: [n(5, 5, 'i', { leftFinger: 1 }), n(5, 8, 'm', { leftFinger: 4 }), n(5, 5, 'i', { leftFinger: 1 }), n(5, 8, 'm', { leftFinger: 4 })],
-  },
-  {
-    id: 'm1-l2',
-    module: 1,
-    title: '拇指低音 6-5-4 轮替（只练 p）',
-    desc: 'Travis 热身：只用拇指在 6–5–4 弦轮替走低音根音，先把低音节奏练稳，再加高音手指。',
-    targetBpm: 66,
-    pass: '两轮轮替不断拍，拍点自己数得清',
-    tips: ['拇指只在低音区 3 根弦内移动，不要越过 3 弦', '四拍一个循环：强拍落重音'],
-    notes: [n(0, 0, 'p', { voice: 'bass', accent: true }), n(1, 0, 'p', { voice: 'bass' }), n(2, 0, 'p', { voice: 'bass' }), n(1, 0, 'p', { voice: 'bass' }), n(0, 0, 'p', { voice: 'bass', accent: true }), n(1, 0, 'p', { voice: 'bass' }), n(2, 0, 'p', { voice: 'bass' }), n(1, 0, 'p', { voice: 'bass' })],
-  },
-  {
-    id: 'm1-l3',
-    module: 1,
-    elective: true,
-    title: 'A 小调五声音阶 · 低/中/高把位练习',
-    desc: '选修实验室：五声音阶上下行，右手用 i–m 交替，同时练左手伸展与跨弦。',
-    targetBpm: 72,
-    pass: '慢速上下行完整一遍，音准 ±25 音分内',
-    scale: true,
-  },
-  {
-    id: 'm2-l1',
-    module: 1,
-    title: 'Travis 第1阶 · 只弹拇指双低音（Am）',
-    desc: '脚手架第一步：只用拇指在 Am 的根音（5 弦空弦）与另一根低音（4 弦 2 品 E）之间交替。',
-    targetBpm: 60,
-    pass: '双低音循环一轮不断拍，根音落强拍',
-    tips: ['先只想拇指这一件事，数清拍再加高音', '另一根低音 E 按 Am 指型：中指按 4 弦 2 品'],
-    notes: [0, 1].flatMap((bar) => [
-      n(1, 0, 'p', { beat: bar * 4, voice: 'bass', accent: true, leftFinger: amChord.fingers[1] ?? undefined }),
-      n(2, 2, 'p', { beat: bar * 4 + 1, voice: 'bass', leftFinger: 2 }),
-      n(1, 0, 'p', { beat: bar * 4 + 2, voice: 'bass' }),
-      n(2, 2, 'p', { beat: bar * 4 + 3, voice: 'bass', leftFinger: 2 }),
-    ]),
-  },
-  {
-    id: 'm2-l2',
-    module: 1,
-    title: 'Travis 第2阶 · 拇指 + 食指（Am）',
-    desc: '第二步：拇指双低音不变，食指只补 3 弦空弦——高音层先只加一根手指。',
-    targetBpm: 63,
-    pass: '循环不断拍，低音不抢高音的拍',
-    tips: ['食指只认 3 弦，弹完停回定置', '拇指节奏先走稳，食指跟在后面'],
-    notes: [0, 1].flatMap((bar) => [
-      n(1, 0, 'p', { beat: bar * 4, voice: 'bass', accent: true }),
-      n(3, 0, 'i', { beat: bar * 4 + 0.5, voice: 'treble' }),
-      n(2, 2, 'p', { beat: bar * 4 + 1, voice: 'bass', leftFinger: 2 }),
-      n(3, 0, 'i', { beat: bar * 4 + 1.5, voice: 'treble' }),
-      n(1, 0, 'p', { beat: bar * 4 + 2, voice: 'bass' }),
-      n(3, 0, 'i', { beat: bar * 4 + 2.5, voice: 'treble' }),
-      n(2, 2, 'p', { beat: bar * 4 + 3, voice: 'bass', leftFinger: 2 }),
-      n(3, 0, 'i', { beat: bar * 4 + 3.5, voice: 'treble' }),
-    ]),
-  },
-  {
-    id: 'm2-l3',
-    module: 1,
-    title: 'Travis 第3阶 · 完整图案（Am）',
-    desc: '第三步：拇指交替低音 + i–m–a 高音分解合成完整的 Travis 图案，低音拍与高音拍不要黏在一起。',
-    targetBpm: 66,
-    pass: '完整图案循环不断，低音拍点稳定',
-    tips: ['无名指 a 落强拍时把旋律音弹亮', '拇指不要越过 3 弦，高音归手管'],
-    notes: [
-      n(1, 0, 'p', { beat: 0, voice: 'bass', accent: true }),
-      n(3, 0, 'i', { beat: 0.5, voice: 'treble' }),
-      n(2, 2, 'p', { beat: 1, voice: 'bass', leftFinger: 2 }),
-      n(4, 0, 'm', { beat: 1.5, voice: 'treble' }),
-      n(5, 0, 'a', { beat: 2, voice: 'treble', accent: true }),
-      n(3, 0, 'i', { beat: 2.5, voice: 'treble' }),
-      n(2, 2, 'p', { beat: 3, voice: 'bass', leftFinger: 2 }),
-      n(4, 0, 'm', { beat: 3.5, voice: 'treble' }),
-    ],
-  },
-  {
-    id: 'm3-l0',
-    module: 2,
-    title: '单和弦分解 · Em',
-    desc: '只用 Em 一个和弦把右手图案练熟：先单和弦，后面的课只换左手指型、右手保持不变。',
-    targetBpm: 63,
-    pass: '单和弦图案循环不断拍，低音根音落在强拍',
-    tips: ['左手按住 Em 就别动，全部注意力给右手指序', '图案切换在下方课程设置里换'],
-    chordArp: true,
-    progression: ['Em', 'Em'],
-  },
-  {
-    id: 'm2-l4',
-    module: 2,
-    title: 'C–G 和弦分解循环',
-    desc: 'C 和弦与 G 和弦各用一组 p-i-m-a 分解连成循环，左手换和弦的同时右手模式保持一致。',
-    targetBpm: 66,
-    pass: '两个和弦循环一轮不断拍',
-    tips: ['换和弦时高音模式先走，左手后跟', '分解要有呼吸感，不要一串平均音'],
-    notes: [
-      n(1, 3, 'p', { beat: 0, voice: 'bass', accent: true, leftFinger: 3 }), n(3, 0, 'i', { beat: 0.5 }), n(4, 1, 'm', { beat: 1, leftFinger: 1 }), n(5, 0, 'a', { beat: 1.5, accent: true }),
-      n(0, 3, 'p', { beat: 2, voice: 'bass', leftFinger: 1 }), n(3, 0, 'i', { beat: 2.5 }), n(5, 0, 'a', { beat: 3, accent: true }), n(4, 0, 'm', { beat: 3.5 }),
-    ],
-  },
-  {
-    id: 'm3-l1',
-    module: 2,
-    title: '开放和弦分解伴奏 · Em–Am–C–G',
-    desc: '用同一右手图案扫过 Em–Am–C–G 四个开放和弦：左手只换指型，右手模式保持一致。下方可切换图案。',
-    targetBpm: 66,
-    pass: '四个和弦循环一遍不断拍，换和弦处不卡顿',
-    tips: ['换和弦提前半拍预备，右手不要停', '低音根音落在强拍，高音旋律音略突出'],
-    chordArp: true,
-    progression: ['Em', 'Am', 'C', 'G'],
-  },
-  {
-    id: 'm3-l2',
-    module: 2,
-    title: 'D–Dm 指型切换分解',
-    desc: 'D 与 Dm 只差一根手指（1 弦 2 品与 1 品）：保持右手图案不变，练左手最小移动量的换和弦。',
-    targetBpm: 63,
-    pass: 'D–Dm–G–Em 循环一遍不断拍，换指型处不闷弦',
-    tips: ['D 到 Dm 只动 1 弦那根手指，其余三指不要松开', '闷弦多半是换指时压到了相邻弦'],
-    chordArp: true,
-    progression: ['D', 'Dm', 'G', 'Em'],
-  },
-  { id: 'm4-l1', module: 3, title: '旋律与伴奏双层（即将推出）', desc: '高音弦旋律与分解伴奏同时进行。', targetBpm: 66, pass: '—', locked: true },
-  { id: 'm5-l1', module: 3, title: '击弦/勾弦/滑音（即将推出）', desc: '无起音音高变化的连音技巧。', targetBpm: 60, pass: '—', locked: true },
-  { id: 'm6-l1', module: 3, title: '完整指弹作品（即将推出）', desc: '卡农进行上的指弹小品。', targetBpm: 80, pass: '—', locked: true },
-]
-
-const panel = 'rounded-xl border border-[var(--border)] bg-[var(--panel)] p-4  '
-
-function generateNotes(pcs: readonly number[], startFret: number): ScaleNote[] {
-  const set = new Set(pcs)
-  const notes: ScaleNote[] = []
-  OPEN_MIDI.forEach((open, stringIdx) => {
-    let taken = 0
-    for (let fret = startFret; fret <= 12 && taken < 2; fret++) {
-      const midi = open + fret
-      if (set.has(midi % 12)) {
-        notes.push({ midi, fret, stringIdx })
-        taken++
-      }
-    }
-  })
-  return notes
-}
-
-function noteName(midi: number): string {
-  return frequencyToPitch(midiToFrequency(midi)).note
-}
-
-type LabelMode = 'note' | 'fret' | 'none'
-
-/** Left-hand finger (1-4): explicit when set, else position-relative fret; null for open strings. */
-export function leftFingerFor(note: ScaleNote, notes: ScaleNote[]): number | null {
-  if (note.leftFinger !== undefined) return note.leftFinger
-  if (note.fret === 0) return null
-  const fretted = notes.filter((n) => n.fret > 0)
-  const positionStart = fretted.length ? Math.min(...fretted.map((n) => n.fret)) : 0
-  return Math.min(4, Math.max(1, note.fret - positionStart + 1))
-}
-
-function Fretboard({
-  notes,
-  targetIdx,
-  doneCount,
-  highlightIdx,
-  labelMode,
-  showRightFinger,
-  showLeftFinger,
-}: {
-  notes: ScaleNote[]
-  targetIdx: number
-  doneCount: number
-  highlightIdx: number | null
-  labelMode: LabelMode
-  showRightFinger: boolean
-  showLeftFinger: boolean
-}) {
-  const W = 780
-  const H = 330
-  const left = 44
-  const right = W - 16
-  const top = 34
-  const rowGap = (H - top - 44) / 5
-  const fretX = (fret: number) => left + ((right - left) * fret) / 12
-  const rowY = (displayRow: number) => top + displayRow * rowGap
-  const displayRowOf = (stringIdx: number) => 5 - stringIdx
-  const leftFingerOf = (note: ScaleNote) => leftFingerFor(note, notes)
-
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-full w-full" aria-hidden>
-      {Array.from({ length: 13 }, (_, fret) => (
-        <g key={fret}>
-          <line
-            x1={fretX(fret)}
-            y1={top - 6}
-            x2={fretX(fret)}
-            y2={top + 5 * rowGap + 6}
-            stroke={fret === 0 ? '#a1a1aa' : 'var(--gauge-border)'}
-            strokeWidth={fret === 0 ? 5 : 1.2}
-          />
-          <text x={fretX(fret)} y={top - 14} textAnchor="middle" fontSize="15" fill="var(--gauge-label)">
-            {fret}
-          </text>
-        </g>
-      ))}
-      {DISPLAY_LABELS.map((label, row) => (
-        <g key={row}>
-          <line
-            x1={left}
-            y1={rowY(row)}
-            x2={right}
-            y2={rowY(row)}
-            stroke="var(--gauge-border)"
-            strokeWidth={row % 2 === 0 ? 1.4 : 1}
-          />
-          <text x={left - 14} y={rowY(row) + 6} textAnchor="end" fontSize="18" fill="var(--gauge-label)">
-            {label}
-          </text>
-        </g>
-      ))}
-      {[3, 5, 7, 9].map((fret) => (
-        <circle
-          key={fret}
-          cx={fretX(fret) - (right - left) / 24}
-          cy={rowY(2.5)}
-          r="7"
-          fill="var(--gauge-tick)"
-          opacity="0.55"
-        />
-      ))}
-      {notes.map((note, i) => {
-        // Open-string notes sit half a fret left of the nut; clamp so the circle isn't clipped.
-        const cx = Math.max(21, fretX(note.fret) - (right - left) / 24)
-        const cy = rowY(displayRowOf(note.stringIdx))
-        const isTarget = highlightIdx === null ? i === targetIdx : i === highlightIdx
-        const isDone = highlightIdx === null && i < doneCount
-        return (
-          <g key={`${note.stringIdx}-${note.fret}-${i}`}>
-            <circle
-              cx={cx}
-              cy={cy}
-              r="19"
-              style={{ fill: isDone ? '#10b981' : 'var(--acc-hex)' }}
-              opacity={isTarget || isDone ? 1 : 0.75}
-            />
-            {labelMode !== 'none' && (
-              <text x={cx} y={cy + 6} textAnchor="middle" fontSize="19" fill="#fff">
-                {labelMode === 'note' ? noteName(note.midi).replace(/\d+$/, '') : note.fret}
-              </text>
-            )}
-            {showRightFinger && note.finger && (
-              <g>
-                <circle cx={cx + 17} cy={cy + 15} r="10" style={{ fill: 'var(--acc-hex)' }} stroke="#fff" strokeWidth="1.5" />
-                <text
-                  x={cx + 17}
-                  y={cy + 19}
-                  textAnchor="middle"
-                  fontSize="12"
-                  fontWeight="700"
-                  fill="#fff"
-                >
-                  {note.finger}
-                </text>
-              </g>
-            )}
-            {showLeftFinger && leftFingerOf(note) !== null && (
-              <text x={cx} y={cy + 36} textAnchor="middle" fontSize="16" fontWeight="600" fill="var(--gauge-label)">
-                {leftFingerOf(note)}
-              </text>
-            )}
-          </g>
-        )
-      })}
-    </svg>
-  )
-}
-
-function TabStaff({
-  notes,
-  playheadIdx,
-}: {
-  notes: ScaleNote[]
-  playheadIdx: number
-}) {
-  const rowY = (displayRow: number) => 10 + displayRow * 15
-  // Horizontal position follows beat (not index) so same-beat pinch notes align.
-  const totalBeats = Math.max(0.5, ...notes.map((note, i) => beatOf(note, i) + 0.5))
-  const xOf = (i: number) => 8 + (beatOf(notes[i], i) / totalBeats) * 86
-  return (
-    <div className="relative h-24" aria-hidden>
-      {Array.from({ length: 6 }, (_, row) => (
-        <span
-          key={row}
-          className="absolute left-10 right-2 h-px bg-[var(--track)] "
-          style={{ top: rowY(row) }}
-        />
-      ))}
-      <span className="absolute left-1 top-1/2 -translate-y-1/2 text-[10px] leading-tight text-[var(--faint)]">
-        T
-        <br />A
-        <br />B
-      </span>
-      {playheadIdx >= 0 && notes[playheadIdx] && (
-        <span
-          className="absolute top-0 h-full w-0.5 bg-[rgb(var(--acc))]"
-          style={{ left: `${xOf(playheadIdx)}%` }}
-        />
-      )}
-      {notes.map((note, i) => (
-        <span
-          key={i}
-          className={`absolute -translate-x-1/2 text-sm ${
-            i === playheadIdx ? 'font-bold text-[rgb(var(--acc))]' : 'text-[var(--faint)]'
-          }`}
-          style={{
-            left: `${xOf(i)}%`,
-            top: rowY(5 - note.stringIdx) - 8,
-          }}
-        >
-          {note.fret}
-          {note.finger && (
-            <span className="block text-center text-[10px] leading-none text-[rgb(var(--acc))]">
-              {note.finger}
-            </span>
-          )}
-        </span>
-      ))}
-    </div>
-  )
-}
-
-const COMPLETED_KEY = 'guitarx.beginner.completed'
-const BPM_KEY = 'guitarx.beginner.bpm'
-
-function loadCompleted(): string[] {
-  try {
-    const raw = localStorage.getItem(COMPLETED_KEY)
-    const parsed = raw ? (JSON.parse(raw) as unknown) : []
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-function loadBpmMap(): Record<string, number> {
-  try {
-    const raw = localStorage.getItem(BPM_KEY)
-    const parsed = raw ? (JSON.parse(raw) as unknown) : {}
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {}
-  } catch {
-    return {}
-  }
-}
+const PASS_CENTS = 35
 
 function formatInputError(e: unknown): string {
   if (e instanceof DOMException) {
-    if (e.name === 'NotAllowedError') return '浏览器未授权音频权限：请点地址栏图标允许后重试。'
-    if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return '未找到音频设备，请插好声卡后重试。'
-    if (e.name === 'NotReadableError') return '声卡被其他程序占用，请关闭占用程序后重试。'
+    if (e.name === 'NotAllowedError') return '浏览器未授权音频权限：请点地址栏左侧图标允许后重试。'
+    if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return '未找到所选音频设备，请检查声卡连接。'
+    if (e.name === 'NotReadableError') return '声卡被其他程序占用，请关闭 DAW / 会议软件后重试。'
   }
   return e instanceof Error ? e.message : String(e)
 }
 
-interface JudgeFeedback {
-  kind: 'correct' | 'wrong' | 'unclear'
-  cents?: number
-  detectedMidi?: number
-  expectedMidi: number
-  timingMs: number | null
-}
-
-interface RoundStats {
-  correct: number
-  wrong: number
-  unclear: number
-  avgAbsTimingMs: number | null
-  bassAvg: number | null
-  trebleAvg: number | null
-}
-
-function freshStats() {
-  return { correct: 0, wrong: 0, unclear: 0, timing: [] as number[], bassPeak: [] as number[], treblePeak: [] as number[] }
+interface InlineFeedback {
+  kind: 'ok' | 'bad' | 'info'
+  text: string
 }
 
 export default function BeginnerPage() {
-  const [scaleId, setScaleId] = useState<ScaleId>('pent')
-  const [patternIdx, setPatternIdx] = useState(0)
-  const [arpPattern, setArpPattern] = useState<ArpPatternId>('pima')
-  const [practiceMode, setPracticeMode] = useState<PracticeMode>('follow')
-  const [currentIdx, setCurrentIdx] = useState(0)
-  const [demoIdx, setDemoIdx] = useState<number | null>(null)
-  const [feedback, setFeedback] = useState<JudgeFeedback | null>(null)
-  const [roundStats, setRoundStats] = useState<RoundStats | null>(null)
-  const [loop, setLoop] = useState(true)
+  const initialPrefs = useMemo(() => loadAudioPrefs(), [])
+  const [completedLessons, setCompletedLessons] = useState<string[]>(loadCompleted)
+  const [selectedLessonId, setSelectedLessonId] = useState<string>(() => {
+    const saved = loadLastLessonId()
+    if (saved && LESSONS.some((l) => l.id === saved)) return saved
+    return getNextRecommendedLesson(loadCompleted()).id
+  })
+  const initialLesson = useMemo(
+    () => LESSONS.find((l) => l.id === selectedLessonId) ?? LESSONS[0],
+    [selectedLessonId],
+  )
   const [bpmByLesson, setBpmByLesson] = useState<Record<string, number>>(loadBpmMap)
-  const [bpm, setBpm] = useState(() => loadBpmMap()['m0-l1'] ?? LESSONS[0].targetBpm)
-  const [playing, setPlaying] = useState(false)
-  const [liveRunning, setLiveRunning] = useState(false)
+  const [bpm, setBpm] = useState<number>(() => loadBpmMap()[selectedLessonId] ?? initialLesson.targetBpm)
+  const [switchBestMap, setSwitchBestMap] = useState<Record<string, number>>(loadSwitchBest)
+
+  // Drawer & guide UI states
+  const [courseDrawerOpen, setCourseDrawerOpen] = useState<boolean>(false)
+  const [guideExpanded, setGuideExpanded] = useState<boolean>(true)
+
+  // Exercise sub-configurations
+  const [spiderPattern, setSpiderPattern] = useState<SpiderPatternId>('1234-up')
+  const [spiderStartFret, setSpiderStartFret] = useState<number>(5)
+  const [spiderSubdiv, setSpiderSubdiv] = useState<'quarter' | 'eighth'>('quarter')
+  const [f532132Preset, setF532132Preset] = useState<F532132PresetId>('C-G-Am-Em')
+  const [f532132RootBass, setF532132RootBass] = useState<boolean>(true)
+  const [travisStep, setTravisStep] = useState<TravisStepId>('step1')
+  const [scaleId, setScaleId] = useState<ScaleId>('pent')
+  const [patternIdx, setPatternIdx] = useState<number>(0)
+
+  // Display & practice state
+  const [practiceMode, setPracticeMode] = useState<PracticeMode>('follow')
+  const [labelMode, setLabelMode] = useState<LabelMode>('note')
+  const [showRightFinger, setShowRightFinger] = useState<boolean>(true)
+  const [showLeftFinger, setShowLeftFinger] = useState<boolean>(true)
+  const [metronomeOn, setMetronomeOn] = useState<boolean>(true)
+  const [loopBarIdx, setLoopBarIdx] = useState<number | null>(null)
+  const [autoLoop, setAutoLoop] = useState<boolean>(false)
+  const [loopPassCount, setLoopPassCount] = useState<number>(0)
+
+  const [sessionActive, setSessionActive] = useState<boolean>(false)
+  const [countInLeft, setCountInLeft] = useState<number>(0)
+  const [cursorIdx, setCursorIdx] = useState<number>(0)
+  const [playheadBeat, setPlayheadBeat] = useState<number | null>(null)
+  const [errorIdxs, setErrorIdxs] = useState<Set<number>>(new Set())
+  const [demoIdxs, setDemoIdxs] = useState<number[]>([])
+  const [demoPlaying, setDemoPlaying] = useState<boolean>(false)
+  const [feedback, setFeedback] = useState<InlineFeedback | null>(null)
+  const [report, setReport] = useState<EvalReport | null>(null)
+  const [simpleSummary, setSimpleSummary] = useState<SimpleRunSummary | null>(null)
+  const [evalHistory, setEvalHistory] = useState<EvalHistoryItem[]>(loadEvalHistory)
+
+  // Chord-check & chord-switch states
+  const [chordCheckStates, setChordCheckStates] = useState<Record<string, Partial<Record<number, StringCheckState>>>>({})
+  const [switchTargetIdx, setSwitchTargetIdx] = useState<0 | 1>(0)
+  const [switchCount, setSwitchCount] = useState<number>(0)
+  const [switchChallengeSecLeft, setSwitchChallengeSecLeft] = useState<number | null>(null)
+
+  // Audio device & calibration state
+  const [audioDevices, setAudioDevices] = useState<AudioInputDevice[]>([])
+  const [deviceId, setDeviceId] = useState<string>(initialPrefs.deviceId)
+  const [channelMode, setChannelMode] = useState<InputChannelMode>(initialPrefs.channelMode)
+  const [channelCount, setChannelCount] = useState<number>(2)
+  const [gain, setGain] = useState<number>(initialPrefs.gain)
+  const [noiseFloor, setNoiseFloor] = useState<number>(initialPrefs.noiseFloor)
+  const [latencyOffsetMs, setLatencyOffsetMs] = useState<number>(initialPrefs.latencyOffsetMs)
+  const [liveRunning, setLiveRunning] = useState<boolean>(false)
+  const [listenStarting, setListenStarting] = useState<boolean>(false)
+  const [ctxSuspended, setCtxSuspended] = useState<boolean>(false)
   const [liveError, setLiveError] = useState<string | null>(null)
   const [deviceLabel, setDeviceLabel] = useState<string | null>(null)
-  const [labelMode, setLabelMode] = useState<LabelMode>('note')
-  const [showRightFinger, setShowRightFinger] = useState(true)
-  const [showLeftFinger, setShowLeftFinger] = useState(true)
-  const [selectedLessonId, setSelectedLessonId] = useState('m0-l1')
-  /** Active stage tab in the vertical path rail. */
-  const [openStage, setOpenStage] = useState(0)
-  const [completedLessons, setCompletedLessons] = useState<string[]>(loadCompleted)
+  const [levelRms, setLevelRms] = useState<number>(0)
+  const [livePitch, setLivePitch] = useState<LivePitchSnapshot | null>(null)
+  const [liveChordPcs, setLiveChordPcs] = useState<number[]>([])
+  const [calibrating, setCalibrating] = useState<boolean>(false)
+  const [latencyCalibHits, setLatencyCalibHits] = useState<number | null>(null)
 
-  const scale = SCALES.find((s) => s.id === scaleId) ?? SCALES[1]
-  const lesson = LESSONS.find((l) => l.id === selectedLessonId) ?? LESSONS[0]
-  const notes = useMemo<ScaleNote[]>(() => {
+  const lessonIdx = LESSONS.findIndex((l) => l.id === selectedLessonId)
+  const lesson = lessonIdx >= 0 ? LESSONS[lessonIdx] : LESSONS[0]
+  const scale = SCALES.find((s) => s.id === scaleId) ?? SCALES[0]
+
+  const fullNotes = useMemo<PracticeNote[]>(() => {
+    if (lesson.evalKind === 'spider') {
+      return buildSpiderNotes(spiderPattern, spiderStartFret, spiderSubdiv)
+    }
+    if (lesson.evalKind === 'f532132') {
+      return build532132Notes(f532132Preset, f532132RootBass)
+    }
+    if (lesson.arp53231323) {
+      return build53231323Notes(f532132Preset, f532132RootBass)
+    }
+    if (lesson.travisStage) {
+      return buildTravisNotes(travisStep)
+    }
+    if (lesson.kind === 'chord_check') {
+      return buildChordCheckNotes(lesson.chordNames ?? [])
+    }
     if (lesson.scale) {
-      return generateNotes(scale.pcs, PATTERN_STARTS[patternIdx]).map((note, i) => ({
-        ...note,
-        finger: i % 2 === 0 ? 'i' : 'm',
-      }))
+      return generateScaleNotes(scale.pcs, PATTERN_STARTS[patternIdx])
     }
-    if (lesson.chordArp) return chordArpNotes(lesson.progression ?? [], arpPattern)
     return lesson.notes ?? []
-  }, [lesson, scale, patternIdx, arpPattern])
-  const orderedNotes = notes
-  const totalBeats = notes.length ? Math.max(...notes.map((n, i) => beatOf(n, i) + 0.5)) : 0
+  }, [
+    lesson,
+    spiderPattern,
+    spiderStartFret,
+    spiderSubdiv,
+    f532132Preset,
+    f532132RootBass,
+    travisStep,
+    scale,
+    patternIdx,
+  ])
 
-  // Sequential unlock on the main path: a lesson opens once the previous
-  // path lesson is done. Warmup and elective lessons are always open.
-  const unlockedLessons = LESSONS.filter((l) => !l.locked && !l.warmup && !l.elective)
-  const isUnlocked = (l: Lesson) => {
-    if (l.locked) return false
-    if (l.warmup || l.elective) return true
-    const i = unlockedLessons.findIndex((x) => x.id === l.id)
-    return i <= 0 || completedLessons.includes(unlockedLessons[i - 1].id)
-  }
+  const fullStrumEvents = useMemo<StrumBeat[]>(() => {
+    if (lesson.kind !== 'strum' || !lesson.progression || !lesson.strumPattern) return []
+    return buildStrumEvents(lesson.progression, lesson.strumPattern, lesson.beatsPerBar)
+  }, [lesson])
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(COMPLETED_KEY, JSON.stringify(completedLessons))
-    } catch {
-      // storage unavailable: progress just stays in-memory
-    }
-  }, [completedLessons])
-  useEffect(() => {
-    try {
-      localStorage.setItem(BPM_KEY, JSON.stringify(bpmByLesson))
-    } catch {
-      // storage unavailable: BPM just stays in-memory
-    }
-  }, [bpmByLesson])
+  const activeNotes = useMemo<PracticeNote[]>(() => {
+    if (loopBarIdx === null) return fullNotes
+    const slice = fullNotes.filter((n, i) => (n.barIdx ?? Math.floor(i / 4)) === loopBarIdx)
+    if (slice.length === 0) return fullNotes
+    const baseBeat = beatOf(slice[0], 0)
+    return slice.map((n, i) => ({ ...n, beat: beatOf(n, i) - baseBeat }))
+  }, [fullNotes, loopBarIdx])
 
-  const notesRef = useRef(orderedNotes)
-  const idxRef = useRef(0)
-  const loopRef = useRef(loop)
-  const playingRef = useRef(playing)
-  const modeRef = useRef(practiceMode)
-  const bpmRef = useRef(bpm)
-  const lessonIdRef = useRef(selectedLessonId)
-  const totalBeatsRef = useRef(totalBeats)
-  const statsRef = useRef(freshStats())
-  const onsetRef = useRef<{ at: number; peak: number; lastMidi: number; stable: number } | null>(null)
-  const armedRef = useRef(true)
-  const prevRmsRef = useRef(0)
-  const lastFreqRef = useRef(0)
-  const anchorRef = useRef(0)
-  const loopCountRef = useRef(0)
-  const handleRef = useRef<GuitarInputHandle | null>(null)
-  const rafRef = useRef(0)
-  const frameRef = useRef(new Float32Array(8192))
-  const aliveRef = useRef(true)
-  const demoTimersRef = useRef<number[]>([])
+  const activeStrumEvents = useMemo<StrumBeat[]>(() => {
+    if (loopBarIdx === null) return fullStrumEvents
+    const slice = fullStrumEvents.filter((e) => e.barIdx === loopBarIdx)
+    if (slice.length === 0) return fullStrumEvents
+    const baseBeat = slice[0].beat
+    return slice.map((e) => ({ ...e, beat: e.beat - baseBeat }))
+  }, [fullStrumEvents, loopBarIdx])
 
-  useEffect(() => {
-    notesRef.current = orderedNotes
-  }, [orderedNotes])
-  useEffect(() => {
-    loopRef.current = loop
-  }, [loop])
-  useEffect(() => {
-    playingRef.current = playing
-  }, [playing])
-  useEffect(() => {
-    modeRef.current = practiceMode
-  }, [practiceMode])
-  useEffect(() => {
-    bpmRef.current = bpm
-  }, [bpm])
-  useEffect(() => {
-    lessonIdRef.current = selectedLessonId
-  }, [selectedLessonId])
-  useEffect(() => {
-    totalBeatsRef.current = totalBeats
-  }, [totalBeats])
-  useEffect(() => () => {
-    aliveRef.current = false
-    cancelAnimationFrame(rafRef.current)
-    handleRef.current?.stop()
-    handleRef.current = null
-    demoTimersRef.current.forEach((t) => window.clearTimeout(t))
-  }, [])
+  const evalHistoryKey = useMemo(() => {
+    if (lesson.evalKind === 'spider') return `spider:${spiderPattern}:${spiderSubdiv}`
+    if (lesson.evalKind === 'f532132') return `f532132:${f532132Preset}`
+    return lesson.id
+  }, [lesson, spiderPattern, spiderSubdiv, f532132Preset])
 
-  const resetProgress = () => {
-    idxRef.current = 0
-    loopCountRef.current = 0
-    statsRef.current = freshStats()
-    onsetRef.current = null
-    armedRef.current = true
-    anchorRef.current = 0
-    playingRef.current = false
-    setPlaying(false)
-    setCurrentIdx(0)
-    setFeedback(null)
-    setRoundStats(null)
-    setDemoIdx(null)
-    demoTimersRef.current.forEach((t) => window.clearTimeout(t))
-    demoTimersRef.current = []
-  }
-
-  const snapshotStats = () => {
-    const s = statsRef.current
-    const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null)
-    const avgAbs = avg(s.timing.map(Math.abs))
-    setRoundStats({
-      correct: s.correct,
-      wrong: s.wrong,
-      unclear: s.unclear,
-      avgAbsTimingMs: avgAbs !== null ? Math.round(avgAbs) : null,
-      bassAvg: avg(s.bassPeak),
-      trebleAvg: avg(s.treblePeak),
-    })
-  }
-
-  // Loop finished by playing through every note: grade it, and on a pass mark
-  // the lesson complete and raise its stored BPM by 5.
-  const finishLoop = () => {
-    const s = statsRef.current
-    const judged = s.correct + s.wrong + s.unclear
-    const accuracy = judged > 0 ? s.correct / judged : 0
-    const threshold = modeRef.current === 'speed' ? 0.7 : 0.8
-    if (judged >= 1 && accuracy >= threshold) {
-      const id = lessonIdRef.current
-      setCompletedLessons((prev) => (prev.includes(id) ? prev : [...prev, id]))
-      const next = Math.min(160, bpmRef.current + 5)
-      if (next !== bpmRef.current) {
-        setBpm(next)
-        setBpmByLesson((prev) => ({ ...prev, [id]: next }))
-      }
-    }
-    snapshotStats()
-    loopCountRef.current++
-    statsRef.current = freshStats()
-    if (loopRef.current) {
-      idxRef.current = 0
-      setCurrentIdx(0)
-    } else {
-      idxRef.current = notesRef.current.length
-      setCurrentIdx(notesRef.current.length)
-      playingRef.current = false
-      setPlaying(false)
-    }
-  }
-
-  // Judge one onset against the expected note group (same-beat notes are one
-  // pinch: monophonic pitch detection can only hear one of them, so any member
-  // at the right pitch counts). Follow/sight wait for a correct pitch; speed
-  // advances on every judged onset and records timing vs the count-in anchor.
-  const judgeOnset = (detected: { frequency: number; midi: number } | null, onsetAt: number, peak: number) => {
-    const list = notesRef.current
-    const idx = idxRef.current
-    if (idx >= list.length) return
-    const group = [list[idx]]
-    for (let j = idx + 1; j < list.length && Math.abs(beatOf(list[j], j) - beatOf(list[idx], idx)) < 0.01; j++) {
-      group.push(list[j])
-    }
-    let bestCents: number | null = null
-    if (detected) {
-      for (const member of group) {
-        const target = midiToFrequency(member.midi)
-        // Fold an octave-up detector error back before comparing.
-        for (const freq of [detected.frequency, detected.frequency / 2]) {
-          const cents = 1200 * Math.log2(freq / target)
-          if (bestCents === null || Math.abs(cents) < Math.abs(bestCents)) bestCents = cents
-        }
-      }
-    }
-    const correct = detected !== null && bestCents !== null && Math.abs(bestCents) <= 35
-    let timingMs: number | null = null
-    if (modeRef.current === 'speed' && anchorRef.current > 0) {
-      const expectedAt =
-        anchorRef.current +
-        (loopCountRef.current * totalBeatsRef.current + beatOf(list[idx], idx)) * (60000 / bpmRef.current)
-      timingMs = Math.round(onsetAt - expectedAt)
-      statsRef.current.timing.push(timingMs)
-    }
-    const s = statsRef.current
-    if (correct) s.correct++
-    else if (detected) s.wrong++
-    else s.unclear++
-    ;(voiceOf(list[idx]) === 'bass' ? s.bassPeak : s.treblePeak).push(peak)
-    setFeedback({
-      kind: correct ? 'correct' : detected ? 'wrong' : 'unclear',
-      cents: bestCents !== null ? Math.round(bestCents) : undefined,
-      detectedMidi: detected?.midi,
-      expectedMidi: list[idx].midi,
-      timingMs,
-    })
-    snapshotStats()
-    onsetRef.current = null
-    if (correct || modeRef.current === 'speed') {
-      const next = idx + group.length
-      if (next >= list.length) finishLoop()
-      else {
-        idxRef.current = next
-        setCurrentIdx(next)
-      }
-    }
-  }
-
-  const stopListen = () => {
-    cancelAnimationFrame(rafRef.current)
-    handleRef.current?.stop()
-    handleRef.current = null
-    setLiveRunning(false)
-  }
-
-  // Real sound-card input: onset = short-window RMS jump; pitch is judged
-  // ~110ms after the attack once two frames agree (same path as Tuner).
-  const startListen = async () => {
-    if (handleRef.current) return
-    setLiveError(null)
-    let handle: GuitarInputHandle
-    try {
-      handle = await startGuitarInput()
-    } catch (e) {
-      if (aliveRef.current) setLiveError(formatInputError(e))
-      return
-    }
-    if (!aliveRef.current) {
-      handle.stop()
-      return
-    }
-    handleRef.current = handle
-    setLiveRunning(true)
-    setDeviceLabel(handle.stream.getAudioTracks()[0]?.label || '声卡输入')
-    // Permission may have eaten the speed count-in: re-anchor now that we can click.
-    if (modeRef.current === 'speed' && playingRef.current) scheduleCountIn()
-    const frame = frameRef.current
-    let lastTryAt = 0
-    const draw = (now: number) => {
-      rafRef.current = requestAnimationFrame(draw)
-      if (handleRef.current !== handle) return
-      handle.analyser.getFloatTimeDomainData(frame)
-      let sum = 0
-      const tailStart = frame.length - 2048
-      for (let i = tailStart; i < frame.length; i++) sum += (frame[i] ?? 0) ** 2
-      const rms = Math.sqrt(sum / 2048)
-      const gate = 0.012
-      if (onsetRef.current && now - onsetRef.current.at < 300) {
-        onsetRef.current.peak = Math.max(onsetRef.current.peak, rms)
-      }
-      if (armedRef.current && rms > gate && rms > prevRmsRef.current * 1.55) {
-        onsetRef.current = { at: now, peak: rms, lastMidi: -1, stable: 0 }
-        armedRef.current = false
-      } else if (rms < gate * 0.55) {
-        armedRef.current = true
-      }
-      prevRmsRef.current = rms
-      const onset = onsetRef.current
-      if (!onset) return
-      if (!playingRef.current) {
-        onsetRef.current = null
-        return
-      }
-      if (now - onset.at > 650) {
-        judgeOnset(null, onset.at, onset.peak)
-        return
-      }
-      if (now - onset.at < 110 || now - lastTryAt < 50) return
-      lastTryAt = now
-      const expected = notesRef.current[idxRef.current]
-      const fallbackFreq = expected ? midiToFrequency(expected.midi) : 82.4
-      const windowSize = Math.min(frame.length, adaptiveWindowSize(handle.sampleRate, lastFreqRef.current || fallbackFreq))
-      const detected = detectPitch(frame.subarray(frame.length - windowSize), handle.sampleRate, 0.72)
-      if (!detected) return
-      onset.stable = detected.midi === onset.lastMidi ? onset.stable + 1 : 1
-      onset.lastMidi = detected.midi
-      lastFreqRef.current = detected.frequency
-      if (onset.stable >= 2) judgeOnset(detected, onset.at, onset.peak)
-    }
-    rafRef.current = requestAnimationFrame(draw)
-  }
-
-  // shortcut: changing BPM mid-run does not re-anchor the speed schedule; press 节拍连练 again to restart.
-  const scheduleCountIn = () => {
-    anchorRef.current = performance.now() + 4 * (60000 / bpmRef.current)
-    const ctx = handleRef.current?.context
-    if (!ctx) return
-    const secPerBeat = 60 / bpmRef.current
-    const t0 = ctx.currentTime + 0.08
-    for (let i = 0; i < 4; i++) {
-      const osc = ctx.createOscillator()
-      const gain = ctx.createGain()
-      osc.type = 'square'
-      osc.frequency.value = i === 0 ? 2000 : 1200
-      const at = t0 + i * secPerBeat
-      gain.gain.setValueAtTime(0.18, at)
-      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.045)
-      osc.connect(gain).connect(ctx.destination)
-      osc.start(at)
-      osc.stop(at + 0.05)
-    }
-  }
-
-  const playDemo = () => {
-    demoTimersRef.current.forEach((t) => window.clearTimeout(t))
-    demoTimersRef.current = []
-    const secPerBeat = 60 / bpm
-    void playNotes(
-      orderedNotes.map((note, i) => ({
-        freq: midiToFrequency(note.midi),
-        atSec: beatOf(note, i) * secPerBeat,
-        durSec: secPerBeat * 0.9,
-      })),
-    )
-    orderedNotes.forEach((_, i) => {
-      demoTimersRef.current.push(
-        window.setTimeout(() => setDemoIdx(i), beatOf(orderedNotes[i], i) * secPerBeat * 1000),
-      )
-    })
-    demoTimersRef.current.push(
-      window.setTimeout(() => setDemoIdx(null), totalBeats * secPerBeat * 1000 + 100),
-    )
-  }
-
-  const selectScale = (id: ScaleId) => {
-    setScaleId(id)
-    resetProgress()
-  }
-
-  const selectPattern = (idx: number) => {
-    setPatternIdx(idx)
-    resetProgress()
-  }
-
-  const selectLesson = (next: Lesson) => {
-    if (next.locked || !isUnlocked(next)) return
-    setSelectedLessonId(next.id)
-    if (!next.elective) setOpenStage(next.module)
-    setBpm(bpmByLesson[next.id] ?? next.targetBpm)
-    resetProgress()
-  }
-
-  const scalePositions: Array<{ id: 'low' | 'mid' | 'high'; label: string; patterns: number[] }> = [
-    { id: 'low', label: '低把位', patterns: [4] },
-    { id: 'mid', label: '中把位', patterns: [0, 1] },
-    { id: 'high', label: '高把位', patterns: [2, 3] },
-  ]
-
-  const activePositionId = lesson.scale
-    ? scalePositions.find((p) => p.patterns.includes(patternIdx))?.id
-    : null
-
-  const goScalePosition = (patterns: readonly number[]) => {
-    const next =
-      patterns.length > 1 && patterns.includes(patternIdx)
-        ? patterns[(patterns.indexOf(patternIdx) + 1) % patterns.length]
-        : patterns[0]
-    setSelectedLessonId('m1-l3')
-    setPatternIdx(next)
-    resetProgress()
-  }
-
-  const startPractice = (mode: PracticeMode) => {
-    setPracticeMode(mode)
-    modeRef.current = mode
-    resetProgress()
-    playingRef.current = true
-    setPlaying(true)
-    if (mode === 'speed') scheduleCountIn()
-    if (!handleRef.current) void startListen()
-  }
-
-  const lessonChord =
-    lesson.module >= 2 && lesson.notes ? detectChordName(lesson.notes.map((n) => n.midi)) : null
-
-  const currentNote = orderedNotes[currentIdx]
-  const progressPct =
-    orderedNotes.length === 0
-      ? 0
-      : Math.min(100, Math.round((currentIdx / orderedNotes.length) * 100))
-
-  const nextLesson = (() => {
-    const i = unlockedLessons.findIndex((l) => l.id === lesson.id)
-    return i >= 0 ? unlockedLessons[i + 1] : undefined
-  })()
-
-  // Practice as 3 steps of one lesson; sight-reading is a no-labels follow variant.
-  const stepBtnClass = (active: boolean) =>
-    `rounded-lg border px-3 py-2 text-sm transition-colors ${
-      active
-        ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] font-medium text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]'
-        : 'border-[var(--border)] bg-[var(--panel)] text-[var(--muted)] hover:bg-[var(--sunken)]    dark:hover:bg-[var(--sunken)]'
-    }`
-  const renderPracticeSteps = () => (
-    <span className="flex flex-wrap items-center gap-2">
-      <button type="button" className={stepBtnClass(false)} onClick={playDemo}>
-        1 示范试听
-      </button>
-      <button
-        type="button"
-        className={stepBtnClass(practiceMode === 'follow')}
-        aria-pressed={practiceMode === 'follow'}
-        onClick={() => startPractice('follow')}
-      >
-        2 跟弹
-      </button>
-      <button
-        type="button"
-        className={stepBtnClass(practiceMode === 'speed')}
-        aria-pressed={practiceMode === 'speed'}
-        onClick={() => startPractice('speed')}
-      >
-        3 节拍连练
-      </button>
-      <button
-        type="button"
-        className={stepBtnClass(practiceMode === 'sight')}
-        aria-pressed={practiceMode === 'sight'}
-        title="隐藏音名/品位标注，自己认指板"
-        onClick={() => startPractice('sight')}
-      >
-        视奏（无标注）
-      </button>
-    </span>
+  const filteredHistory = useMemo(
+    () => evalHistory.filter((h) => h.key === evalHistoryKey),
+    [evalHistory, evalHistoryKey],
   )
 
+  // Live refs
+  const aliveRef = useRef(true)
+  const handleRef = useRef<GuitarInputHandle | null>(null)
+  const unsubscribeFramesRef = useRef<(() => void) | null>(null)
+  const trackerRef = useRef<RealtimeGuitarTracker | null>(null)
+  const listenStartingRef = useRef(false)
+  const listenGenRef = useRef(0)
+  const wakeRef = useRef<(() => void) | null>(null)
+  const freqBufRef = useRef<Float32Array<ArrayBuffer> | null>(null)
+
+  const notesRef = useRef(activeNotes)
+  const strumEventsRef = useRef(activeStrumEvents)
+  const lessonRef = useRef(lesson)
+  const modeRef = useRef(practiceMode)
+  const bpmRef = useRef(bpm)
+  const metronomeRef = useRef(metronomeOn)
+  const autoLoopRef = useRef(autoLoop)
+  const loopBarIdxRef = useRef(loopBarIdx)
+  const loopPassCountRef = useRef(loopPassCount)
+  const latencyMsRef = useRef(latencyOffsetMs)
+  const sessionActiveRef = useRef(sessionActive)
+  const cursorRef = useRef(0)
+  const attemptsRef = useRef<Map<number, RecordedAttempt>>(new Map())
+  const strumAttemptsRef = useRef<StrumAttemptRecord[]>([])
+  const noteIdToIdxRef = useRef<Map<number, number>>(new Map())
+  const errorIdxsRef = useRef<Set<number>>(new Set())
+  const gridStartSecRef = useRef<number | null>(null)
+  const finishTimerRef = useRef<number | null>(null)
+  const playheadRafRef = useRef<number>(0)
+  const countInTimersRef = useRef<number[]>([])
+  const demoTimersRef = useRef<number[]>([])
+  const demoGenRef = useRef(0)
+  const lastUiPushRef = useRef(0)
+  const calibratePeakRef = useRef(0)
+  const calibratingRef = useRef(false)
+  const evalHistoryKeyRef = useRef(evalHistoryKey)
+
+  const calibActiveRef = useRef(false)
+  const calibClickTimesRef = useRef<number[]>([])
+  const calibOffsetsRef = useRef<number[]>([])
+  const calibTimersRef = useRef<number[]>([])
+
+  const switchTargetIdxRef = useRef<0 | 1>(0)
+  const switchCountRef = useRef(0)
+  const switchChallengeActiveRef = useRef(false)
+  const switchTimerRef = useRef<number | null>(null)
+
+  useEffect(() => { notesRef.current = activeNotes }, [activeNotes])
+  useEffect(() => { strumEventsRef.current = activeStrumEvents }, [activeStrumEvents])
+  useEffect(() => { lessonRef.current = lesson }, [lesson])
+  useEffect(() => { modeRef.current = practiceMode }, [practiceMode])
+  useEffect(() => { bpmRef.current = bpm }, [bpm])
+  useEffect(() => { metronomeRef.current = metronomeOn }, [metronomeOn])
+  useEffect(() => { autoLoopRef.current = autoLoop }, [autoLoop])
+  useEffect(() => { loopBarIdxRef.current = loopBarIdx }, [loopBarIdx])
+  useEffect(() => { loopPassCountRef.current = loopPassCount }, [loopPassCount])
+  useEffect(() => { latencyMsRef.current = latencyOffsetMs }, [latencyOffsetMs])
+  useEffect(() => { sessionActiveRef.current = sessionActive }, [sessionActive])
+  useEffect(() => { evalHistoryKeyRef.current = evalHistoryKey }, [evalHistoryKey])
+
+  useEffect(() => {
+    const tracker = trackerRef.current
+    if (!tracker) return
+    tracker.setPolyphonicMode(lesson.kind === 'arpeggio' || lesson.kind === 'chord_check')
+    tracker.setStrumMode(lesson.kind === 'strum' || lesson.kind === 'chord_switch')
+    const cur = activeNotes[cursorIdx]
+    tracker.setExpectedMidi(
+      cur && lesson.kind !== 'strum' && lesson.kind !== 'chord_switch' ? cur.midi : null,
+    )
+  }, [activeNotes, cursorIdx, lesson.kind])
+
+  useEffect(() => { saveCompleted(completedLessons) }, [completedLessons])
+  useEffect(() => { saveBpmMap(bpmByLesson) }, [bpmByLesson])
+  useEffect(() => { saveSwitchBest(switchBestMap) }, [switchBestMap])
+  useEffect(() => { saveLastLessonId(selectedLessonId) }, [selectedLessonId])
+
+  const clearTimers = useCallback(() => {
+    if (finishTimerRef.current !== null) {
+      window.clearTimeout(finishTimerRef.current)
+      finishTimerRef.current = null
+    }
+    if (playheadRafRef.current) {
+      cancelAnimationFrame(playheadRafRef.current)
+      playheadRafRef.current = 0
+    }
+    if (switchTimerRef.current !== null) {
+      window.clearInterval(switchTimerRef.current)
+      switchTimerRef.current = null
+    }
+    countInTimersRef.current.forEach((t) => window.clearTimeout(t))
+    countInTimersRef.current = []
+  }, [])
+
+  const stopDemo = useCallback(() => {
+    demoGenRef.current++
+    demoTimersRef.current.forEach((t) => window.clearTimeout(t))
+    demoTimersRef.current = []
+    setDemoIdxs([])
+    setDemoPlaying(false)
+  }, [])
+
+  const playClick = useCallback((atCtxTime: number, accent: boolean) => {
+    const ctx = handleRef.current?.context
+    if (!ctx || ctx.state !== 'running') return
+    const osc = ctx.createOscillator()
+    const g = ctx.createGain()
+    osc.type = 'triangle'
+    osc.frequency.value = accent ? 1600 : 980
+    g.gain.setValueAtTime(accent ? 0.22 : 0.12, atCtxTime)
+    g.gain.exponentialRampToValueAtTime(0.0001, atCtxTime + 0.04)
+    osc.connect(g).connect(ctx.destination)
+    osc.start(atCtxTime)
+    osc.stop(atCtxTime + 0.045)
+  }, [])
+
+  const startSessionRef = useRef<(modeOverride?: PracticeMode) => Promise<void>>(async () => {})
+
+  const finalizeSession = useCallback(() => {
+    clearTimers()
+    const nowCtx = handleRef.current?.context.currentTime ?? 0
+    trackerRef.current?.flush(nowCtx)
+    sessionActiveRef.current = false
+    setSessionActive(false)
+    setCountInLeft(0)
+    setPlayheadBeat(null)
+
+    const curLesson = lessonRef.current
+    const curNotes = notesRef.current
+    const curStrums = strumEventsRef.current
+    const attempts = attemptsRef.current
+    const curBpm = bpmRef.current
+    const mode = modeRef.current === 'speed' ? 'speed' : 'follow'
+    const isLooping = autoLoopRef.current
+
+    if (curLesson.kind === 'strum') {
+      const sum = evaluateStrumRun(curStrums.length, strumAttemptsRef.current)
+      if (sum.passed && loopBarIdxRef.current === null) {
+        setCompletedLessons((prev) => (prev.includes(curLesson.id) ? prev : [...prev, curLesson.id]))
+        setBpmByLesson((prev) => ({ ...prev, [curLesson.id]: Math.max(prev[curLesson.id] ?? 0, curBpm) }))
+      }
+      if (isLooping) {
+        const nextPass = loopPassCountRef.current + 1
+        setLoopPassCount(nextPass)
+        setFeedback({ kind: sum.passed ? 'ok' : 'info', text: `🔁 第 ${nextPass} 遍完成（${sum.accuracy.label}），继续循环…` })
+      } else {
+        setSimpleSummary(sum)
+        setFeedback({ kind: sum.passed ? 'ok' : 'info', text: sum.headline })
+      }
+    } else if (curLesson.evalKind && loopBarIdxRef.current === null) {
+      const res = evaluateExercise(curLesson.evalKind, curNotes, attempts, {
+        bpm: curBpm,
+        mode,
+        gridStartSec: gridStartSecRef.current,
+      })
+      setEvalHistory(
+        appendEvalHistory({
+          key: evalHistoryKeyRef.current,
+          kind: curLesson.evalKind,
+          score: res.overallScore,
+          grade: res.grade,
+          bpm: curBpm,
+          actualBpm: res.actualBpm,
+          evaluatedAt: res.evaluatedAt,
+        }),
+      )
+      if (res.overallScore >= 75) {
+        setCompletedLessons((prev) => (prev.includes(curLesson.id) ? prev : [...prev, curLesson.id]))
+      }
+      setBpmByLesson((prev) => ({ ...prev, [curLesson.id]: Math.max(prev[curLesson.id] ?? 0, curBpm) }))
+      if (isLooping) {
+        const nextPass = loopPassCountRef.current + 1
+        setLoopPassCount(nextPass)
+        setFeedback({ kind: res.overallScore >= 70 ? 'ok' : 'info', text: `🔁 第 ${nextPass} 遍完成（${res.grade}级 ${res.overallScore}分），继续循环…` })
+      } else {
+        setReport(res)
+        setFeedback({
+          kind: res.overallScore >= 70 ? 'ok' : 'info',
+          text: `评估完成：${res.grade} 级 · ${res.overallScore} 分（${res.correctNotes}/${res.totalNotes} 命中）`,
+        })
+      }
+    } else {
+      const sum = evaluateSimpleRun(curNotes, attempts, {
+        bpm: curBpm,
+        mode,
+        gridStartSec: gridStartSecRef.current,
+      })
+      if (sum.passed && loopBarIdxRef.current === null) {
+        setCompletedLessons((prev) => (prev.includes(curLesson.id) ? prev : [...prev, curLesson.id]))
+        setBpmByLesson((prev) => ({ ...prev, [curLesson.id]: Math.max(prev[curLesson.id] ?? 0, curBpm) }))
+      }
+      if (isLooping) {
+        const nextPass = loopPassCountRef.current + 1
+        setLoopPassCount(nextPass)
+        setFeedback({ kind: sum.passed ? 'ok' : 'info', text: `🔁 第 ${nextPass} 遍完成（${sum.accuracy.label}），继续循环…` })
+      } else {
+        setSimpleSummary(sum)
+        setFeedback({ kind: sum.passed ? 'ok' : 'info', text: sum.headline })
+      }
+    }
+
+    if (isLooping) {
+      window.setTimeout(() => {
+        if (aliveRef.current && autoLoopRef.current) {
+          void startSessionRef.current(mode)
+        }
+      }, mode === 'speed' ? 450 : 350)
+    }
+  }, [clearTimers])
+
+  const handleNoteOnset = useCallback(
+    (ev: TrackedNoteOnset) => {
+      if (calibActiveRef.current) {
+        const clicks = calibClickTimesRef.current
+        let bestDist = Infinity
+        let bestOffset: number | null = null
+        for (const c of clicks) {
+          const diff = ev.onsetTimeSec - c
+          if (diff >= -0.15 && diff <= 0.3 && Math.abs(diff) < bestDist) {
+            bestDist = Math.abs(diff)
+            bestOffset = diff
+          }
+        }
+        if (bestOffset !== null) {
+          calibOffsetsRef.current.push(bestOffset)
+          const count = calibOffsetsRef.current.length
+          setLatencyCalibHits(Math.min(6, count))
+          if (count >= 6) {
+            calibActiveRef.current = false
+            calibTimersRef.current.forEach((t) => window.clearTimeout(t))
+            calibTimersRef.current = []
+            const sorted = [...calibOffsetsRef.current].sort((a, b) => a - b)
+            const medianSec = sorted[Math.floor(sorted.length / 2)]
+            const ms = Math.max(-100, Math.min(250, Math.round(medianSec * 1000)))
+            setLatencyOffsetMs(ms)
+            latencyMsRef.current = ms
+            saveAudioPref('latency', ms)
+            setLatencyCalibHits(null)
+            setFeedback({ kind: 'ok', text: `节拍延迟校准完成：已补偿 ${ms > 0 ? `+${ms}` : ms} ms` })
+          }
+        }
+        return
+      }
+
+      if (!sessionActiveRef.current) return
+      const curLesson = lessonRef.current
+
+      if (curLesson.kind === 'chord_switch' && curLesson.switchPair) {
+        if (!ev.postSamples || !ev.sampleRate) return
+        const pair = curLesson.switchPair
+        const targetIdx = switchTargetIdxRef.current
+        const targetChord = OPEN_CHORDS.find((c) => c.name === pair[targetIdx])
+        const otherChord = OPEN_CHORDS.find((c) => c.name === pair[targetIdx === 0 ? 1 : 0])
+        if (!targetChord) return
+
+        const verdict = evaluateChordSpectrum(ev.postSamples, ev.sampleRate, targetChord, OPEN_MIDI, {
+          compareChord: otherChord ?? null,
+        })
+        if (verdict.passed) {
+          const nextCount = switchCountRef.current + 1
+          switchCountRef.current = nextCount
+          setSwitchCount(nextCount)
+          const nextTarget: 0 | 1 = targetIdx === 0 ? 1 : 0
+          switchTargetIdxRef.current = nextTarget
+          setSwitchTargetIdx(nextTarget)
+          setFeedback({
+            kind: 'ok',
+            text: `${verdict.message} · 请切到 ${pair[nextTarget]}`,
+          })
+        } else {
+          setFeedback({ kind: 'bad', text: verdict.message })
+        }
+        return
+      }
+
+      if (curLesson.kind === 'strum') {
+        const curStrums = strumEventsRef.current
+        if (curStrums.length === 0 || !ev.postSamples || !ev.sampleRate) return
+        const effectiveOnsetSec = ev.onsetTimeSec - latencyMsRef.current / 1000
+        const curMode = modeRef.current
+        let targetIdx = cursorRef.current
+
+        if (curMode === 'speed' && gridStartSecRef.current !== null) {
+          const secPerBeat = 60 / Math.max(30, bpmRef.current)
+          if (effectiveOnsetSec < gridStartSecRef.current - 0.35 * secPerBeat) return
+          let bestIdx = -1
+          let bestDist = Infinity
+          const usedSet = new Set(strumAttemptsRef.current.map((r) => r.idx))
+          for (let i = 0; i < curStrums.length; i++) {
+            if (usedSet.has(i)) continue
+            const slotSec = gridStartSecRef.current + curStrums[i].beat * secPerBeat
+            const dist = Math.abs(effectiveOnsetSec - slotSec)
+            const tol = Math.max(0.24, secPerBeat * 0.45)
+            if (dist <= tol && dist < bestDist) {
+              bestDist = dist
+              bestIdx = i
+            }
+          }
+          if (bestIdx === -1) return
+          targetIdx = bestIdx
+        } else if (targetIdx >= curStrums.length) {
+          return
+        }
+
+        const expStrum = curStrums[targetIdx]
+        const targetChord = OPEN_CHORDS.find((c) => c.name === expStrum.chordName)
+        if (!targetChord) return
+        const verdict = evaluateChordSpectrum(ev.postSamples, ev.sampleRate, targetChord, OPEN_MIDI)
+        const secPerBeat = 60 / Math.max(30, bpmRef.current)
+        const timingOffsetMs =
+          curMode === 'speed' && gridStartSecRef.current !== null
+            ? Math.round((effectiveOnsetSec - (gridStartSecRef.current + expStrum.beat * secPerBeat)) * 1000)
+            : null
+
+        strumAttemptsRef.current.push({
+          idx: targetIdx,
+          barIdx: expStrum.barIdx,
+          chordName: expStrum.chordName,
+          onsetTimeSec: effectiveOnsetSec,
+          timingOffsetMs,
+          passed: verdict.passed,
+          coverage: verdict.coverage,
+          mutedBassHit: verdict.mutedBassHit,
+          message: verdict.message,
+        })
+
+        if (curMode === 'speed') {
+          if (!verdict.passed) {
+            errorIdxsRef.current.add(targetIdx)
+            setErrorIdxs(new Set(errorIdxsRef.current))
+          }
+          const next = Math.min(curStrums.length - 1, targetIdx + 1)
+          cursorRef.current = next
+          setCursorIdx(next)
+          setFeedback({ kind: verdict.passed ? 'ok' : 'bad', text: verdict.message })
+        } else if (verdict.passed) {
+          errorIdxsRef.current.delete(targetIdx)
+          setErrorIdxs(new Set(errorIdxsRef.current))
+          setFeedback({ kind: 'ok', text: verdict.message })
+          const next = targetIdx + 1
+          cursorRef.current = next
+          setCursorIdx(next)
+          if (next >= curStrums.length) {
+            window.setTimeout(() => {
+              if (sessionActiveRef.current) finalizeSession()
+            }, 220)
+          }
+        } else {
+          errorIdxsRef.current.add(targetIdx)
+          setErrorIdxs(new Set(errorIdxsRef.current))
+          setFeedback({ kind: 'bad', text: verdict.message })
+        }
+        return
+      }
+
+      const curNotes = notesRef.current
+      if (curNotes.length === 0) return
+      const effectiveOnsetSec = ev.onsetTimeSec - latencyMsRef.current / 1000
+      const curMode = modeRef.current
+      let targetIdx = cursorRef.current
+
+      if (curMode === 'speed' && gridStartSecRef.current !== null) {
+        const secPerBeat = 60 / Math.max(30, bpmRef.current)
+        if (effectiveOnsetSec < gridStartSecRef.current - 0.35 * secPerBeat) return
+        let bestIdx = -1
+        let bestDist = Infinity
+        for (let i = 0; i < curNotes.length; i++) {
+          if (attemptsRef.current.has(i)) continue
+          const slotSec = gridStartSecRef.current + beatOf(curNotes[i], i) * secPerBeat
+          const dist = Math.abs(effectiveOnsetSec - slotSec)
+          const tol = Math.max(0.28, secPerBeat * 0.65)
+          if (dist <= tol && dist < bestDist) {
+            bestDist = dist
+            bestIdx = i
+          }
+        }
+        if (bestIdx === -1) return
+        targetIdx = bestIdx
+      } else if (targetIdx >= curNotes.length) {
+        return
+      }
+
+      const exp = curNotes[targetIdx]
+      const pitchOk =
+        ev.midi !== null &&
+        ev.frequency !== null &&
+        ev.midi === exp.midi &&
+        Math.abs(ev.cents ?? 999) <= PASS_CENTS &&
+        (curLesson.kind !== 'chord_check' || ev.clarity >= 0.72)
+
+      const attempt: RecordedAttempt = {
+        noteIdx: targetIdx,
+        onsetTimeSec: effectiveOnsetSec,
+        detectedMidi: ev.midi,
+        cents: ev.cents,
+        clarity: ev.clarity,
+        peakDb: ev.peakDb,
+        sustainMs: 0,
+        buzzRatio: 0,
+        pitchOk,
+        octaveFolded: ev.octaveFolded,
+      }
+
+      if (curLesson.evalKind) {
+        if (!attemptsRef.current.has(targetIdx)) {
+          attemptsRef.current.set(targetIdx, attempt)
+        }
+      } else {
+        attemptsRef.current.set(targetIdx, attempt)
+      }
+      noteIdToIdxRef.current.set(ev.id, targetIdx)
+
+      if (curLesson.kind === 'chord_check' && exp.chordName) {
+        const cName = exp.chordName
+        const state: StringCheckState = pitchOk
+          ? 'ok'
+          : ev.midi === null || ev.clarity < 0.72
+            ? 'muted'
+            : 'wrong'
+        setChordCheckStates((prev) => ({
+          ...prev,
+          [cName]: { ...(prev[cName] ?? {}), [exp.stringIdx]: state },
+        }))
+      }
+
+      if (curMode === 'speed') {
+        if (!pitchOk) {
+          errorIdxsRef.current.add(targetIdx)
+          setErrorIdxs(new Set(errorIdxsRef.current))
+        }
+        const nextIdx = Math.min(curNotes.length - 1, targetIdx + 1)
+        cursorRef.current = nextIdx
+        setCursorIdx(nextIdx)
+        trackerRef.current?.setExpectedMidi(curNotes[nextIdx]?.midi ?? null)
+        setFeedback({
+          kind: pitchOk ? 'ok' : 'bad',
+          text: pitchOk
+            ? `✓ ${midiToNoteName(exp.midi)} ${ev.cents !== null ? `${ev.cents > 0 ? '+' : ''}${ev.cents}c` : ''}`
+            : ev.midi !== null
+              ? `偏音：弹了 ${midiToNoteName(ev.midi)}（要 ${midiToNoteName(exp.midi)}）`
+              : `${6 - exp.stringIdx}弦发闷，按实再拨`,
+        })
+        return
+      }
+
+      if (pitchOk) {
+        errorIdxsRef.current.delete(targetIdx)
+        setErrorIdxs(new Set(errorIdxsRef.current))
+        const next = targetIdx + 1
+        setFeedback({
+          kind: 'ok',
+          text: `✓ ${6 - exp.stringIdx}弦 ${midiToNoteName(exp.midi)}${ev.cents !== null ? ` (${ev.cents > 0 ? '+' : ''}${ev.cents}c)` : ''}`,
+        })
+        if (next >= curNotes.length) {
+          cursorRef.current = curNotes.length
+          setCursorIdx(curNotes.length)
+          window.setTimeout(() => {
+            if (sessionActiveRef.current) finalizeSession()
+          }, 240)
+        } else {
+          cursorRef.current = next
+          setCursorIdx(next)
+          trackerRef.current?.setExpectedMidi(curNotes[next].midi)
+        }
+      } else {
+        errorIdxsRef.current.add(targetIdx)
+        setErrorIdxs(new Set(errorIdxsRef.current))
+        setFeedback({
+          kind: 'bad',
+          text:
+            ev.midi === null || ev.clarity < 0.72
+              ? `⚠ ${6 - exp.stringIdx}弦发闷/打品：指尖立起靠近品丝再拨`
+              : `弹成了 ${midiToNoteName(ev.midi)}，请拨 ${6 - exp.stringIdx}弦${exp.fret === 0 ? '空弦' : `${exp.fret}品`}`,
+        })
+      }
+    },
+    [finalizeSession],
+  )
+
+  const handleNoteFinalize = useCallback((ev: TrackedNoteFinalize) => {
+    const idx = noteIdToIdxRef.current.get(ev.id)
+    if (idx === undefined) return
+    const existing = attemptsRef.current.get(idx)
+    if (existing) {
+      existing.sustainMs = ev.sustainMs
+      existing.peakDb = Math.max(existing.peakDb, ev.peakDb)
+      existing.buzzRatio = ev.buzzRatio
+      if (ev.avgClarity > 0) existing.clarity = Math.max(existing.clarity, ev.avgClarity)
+    }
+    noteIdToIdxRef.current.delete(ev.id)
+  }, [])
+
+  const stopListen = useCallback(() => {
+    listenGenRef.current++
+    unsubscribeFramesRef.current?.()
+    unsubscribeFramesRef.current = null
+    handleRef.current?.stop()
+    handleRef.current = null
+    if (wakeRef.current) {
+      window.removeEventListener('pointerdown', wakeRef.current)
+      window.removeEventListener('keydown', wakeRef.current)
+      wakeRef.current = null
+    }
+    listenStartingRef.current = false
+    setListenStarting(false)
+    setLiveRunning(false)
+    setLivePitch(null)
+    setLiveChordPcs([])
+    setLevelRms(0)
+  }, [])
+
+  const startListen = useCallback(
+    async (deviceOverride?: string) => {
+      if (handleRef.current || listenStartingRef.current) return
+      const gen = listenGenRef.current
+      const targetDev = deviceOverride ?? deviceId
+      listenStartingRef.current = true
+      setListenStarting(true)
+      setLiveError(null)
+
+      let handle: GuitarInputHandle
+      try {
+        try {
+          handle = await startGuitarInput(targetDev || undefined, {
+            channelMode,
+            gain,
+            highPassHz: 60,
+            fftSize: 4096,
+            enableWorklet: true,
+          })
+        } catch (e) {
+          const gone =
+            !!targetDev &&
+            e instanceof DOMException &&
+            (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')
+          if (!gone) throw e
+          setDeviceId('')
+          saveAudioPref('device', '')
+          handle = await startGuitarInput(undefined, {
+            channelMode,
+            gain,
+            highPassHz: 60,
+            fftSize: 4096,
+            enableWorklet: true,
+          })
+        }
+      } catch (e) {
+        if (gen !== listenGenRef.current) return
+        listenStartingRef.current = false
+        if (aliveRef.current) {
+          setListenStarting(false)
+          setLiveError(formatInputError(e))
+        }
+        return
+      }
+
+      if (gen !== listenGenRef.current || !aliveRef.current) {
+        handle.stop()
+        return
+      }
+
+      handleRef.current = handle
+      listenStartingRef.current = false
+      setListenStarting(false)
+      setLiveRunning(true)
+      setChannelCount(handle.channelCount)
+      setCtxSuspended(handle.context.state === 'suspended')
+      setDeviceLabel(handle.stream.getAudioTracks()[0]?.label || '声卡输入')
+
+      const actualId = handle.stream.getAudioTracks()[0]?.getSettings().deviceId
+      if (actualId) {
+        setDeviceId(actualId)
+        saveAudioPref('device', actualId)
+      }
+      void listAudioInputs()
+        .then((list) => {
+          if (aliveRef.current) setAudioDevices(list)
+        })
+        .catch(() => undefined)
+
+      const wake = () => {
+        void handle.context
+          .resume()
+          .then(() => {
+            if (aliveRef.current) setCtxSuspended(handle.context.state === 'suspended')
+          })
+          .catch(() => undefined)
+      }
+      wakeRef.current = wake
+      window.addEventListener('pointerdown', wake)
+      window.addEventListener('keydown', wake)
+      wake()
+
+      const curLesson = lessonRef.current
+      const tracker = new RealtimeGuitarTracker({
+        noiseFloor,
+        minClarity: 0.78,
+        polyphonicMode: curLesson.kind === 'arpeggio' || curLesson.kind === 'chord_check',
+        strumMode: curLesson.kind === 'strum' || curLesson.kind === 'chord_switch',
+        onOnset: handleNoteOnset,
+        onFinalize: handleNoteFinalize,
+      })
+      const curNote = notesRef.current[cursorRef.current]
+      tracker.setExpectedMidi(
+        curNote && curLesson.kind !== 'strum' && curLesson.kind !== 'chord_switch' ? curNote.midi : null,
+      )
+      trackerRef.current = tracker
+
+      freqBufRef.current = new Float32Array(new ArrayBuffer(handle.analyser.frequencyBinCount * 4))
+
+      unsubscribeFramesRef.current = handle.subscribeFrames((pkt) => {
+        if (calibratingRef.current && pkt.peak > calibratePeakRef.current) {
+          calibratePeakRef.current = pkt.peak
+        }
+
+        tracker.processBlock(pkt.samples, pkt.sampleRate, pkt.audioTimeSec)
+
+        const now = performance.now()
+        if (now - lastUiPushRef.current < 50) return
+        lastUiPushRef.current = now
+
+        const rms = tracker.getCurrentRms()
+        setLevelRms(rms)
+        setLivePitch(tracker.getLivePitch())
+        setCtxSuspended(handle.context.state === 'suspended')
+
+        if (
+          (lessonRef.current.kind === 'strum' || lessonRef.current.kind === 'chord_switch') &&
+          freqBufRef.current &&
+          rms >= tracker.getNoiseFloor()
+        ) {
+          handle.analyser.getFloatFrequencyData(freqBufRef.current)
+          setLiveChordPcs(
+            pitchClassesFromSpectrum(
+              freqBufRef.current,
+              handle.sampleRate / handle.analyser.fftSize,
+              0.28,
+            ),
+          )
+        } else {
+          setLiveChordPcs((prev) => (prev.length > 0 ? [] : prev))
+        }
+      })
+    },
+    [channelMode, deviceId, gain, handleNoteFinalize, handleNoteOnset, noiseFloor],
+  )
+
+  useEffect(() => {
+    aliveRef.current = true
+    const t = window.setTimeout(() => {
+      if (aliveRef.current) void startListen()
+    }, 0)
+    return () => {
+      window.clearTimeout(t)
+      aliveRef.current = false
+      clearTimers()
+      stopDemo()
+      calibTimersRef.current.forEach((id) => window.clearTimeout(id))
+      stopListen()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    trackerRef.current?.setCallbacks({
+      onOnset: handleNoteOnset,
+      onFinalize: handleNoteFinalize,
+    })
+  }, [handleNoteOnset, handleNoteFinalize])
+
+  const resetSession = useCallback(() => {
+    clearTimers()
+    stopDemo()
+    sessionActiveRef.current = false
+    setSessionActive(false)
+    setCountInLeft(0)
+    setPlayheadBeat(null)
+    cursorRef.current = 0
+    setCursorIdx(0)
+    attemptsRef.current.clear()
+    strumAttemptsRef.current = []
+    noteIdToIdxRef.current.clear()
+    errorIdxsRef.current.clear()
+    setErrorIdxs(new Set())
+    gridStartSecRef.current = null
+    setFeedback(null)
+    setReport(null)
+    setSimpleSummary(null)
+    setLoopPassCount(0)
+    setChordCheckStates({})
+    switchChallengeActiveRef.current = false
+    setSwitchChallengeSecLeft(null)
+    switchCountRef.current = 0
+    setSwitchCount(0)
+    switchTargetIdxRef.current = 0
+    setSwitchTargetIdx(0)
+    trackerRef.current?.reset()
+    const first = notesRef.current[0]
+    trackerRef.current?.setExpectedMidi(
+      first && lessonRef.current.kind !== 'strum' && lessonRef.current.kind !== 'chord_switch'
+        ? first.midi
+        : null,
+    )
+  }, [clearTimers, stopDemo])
+
+  const startSession = useCallback(
+    async (modeOverride?: PracticeMode) => {
+      const mode = modeOverride ?? modeRef.current
+      setPracticeMode(mode)
+      modeRef.current = mode
+      setGuideExpanded(false)
+      resetSession()
+
+      if (!handleRef.current) {
+        await startListen()
+      }
+      if (handleRef.current?.context.state === 'suspended') {
+        await handleRef.current.context.resume().catch(() => undefined)
+      }
+
+      sessionActiveRef.current = true
+      setSessionActive(true)
+
+      const curLesson = lessonRef.current
+
+      if (mode === 'speed') {
+        const curBpm = bpmRef.current
+        const secPerBeat = 60 / Math.max(30, curBpm)
+        const bpb = curLesson.beatsPerBar || 4
+        const ctx = handleRef.current?.context
+        const baseCtxTime = (ctx?.currentTime ?? 0) + 0.14
+        const gridStart = baseCtxTime + bpb * secPerBeat
+        gridStartSecRef.current = gridStart
+
+        setCountInLeft(bpb)
+        for (let i = 0; i < bpb; i++) {
+          if (metronomeRef.current) playClick(baseCtxTime + i * secPerBeat, i === 0)
+          const t = window.setTimeout(() => {
+            if (!sessionActiveRef.current) return
+            setCountInLeft(bpb - i - 1)
+          }, Math.round((0.14 + (i + 1) * secPerBeat) * 1000))
+          countInTimersRef.current.push(t)
+        }
+
+        const curNotes = notesRef.current
+        const curStrums = strumEventsRef.current
+        const totalBeats =
+          curLesson.kind === 'strum'
+            ? curStrums.length
+              ? Math.max(...curStrums.map((s) => s.beat)) + 1
+              : bpb
+            : curNotes.length
+              ? Math.max(...curNotes.map((n, i) => beatOf(n, i))) + 1
+              : bpb
+        const clickCount = Math.ceil(totalBeats)
+        if (metronomeRef.current) {
+          for (let b = 0; b < clickCount; b++) {
+            playClick(gridStart + b * secPerBeat, b % bpb === 0)
+          }
+        }
+
+        const tickPlayhead = () => {
+          if (!sessionActiveRef.current || gridStartSecRef.current === null) return
+          const nowSec = handleRef.current?.context.currentTime ?? 0
+          const relBeat = (nowSec - gridStartSecRef.current) / secPerBeat
+          setPlayheadBeat(relBeat >= 0 ? relBeat : 0)
+          playheadRafRef.current = requestAnimationFrame(tickPlayhead)
+        }
+        playheadRafRef.current = requestAnimationFrame(tickPlayhead)
+
+        const totalMs = Math.round((0.14 + (bpb + totalBeats + 0.35) * secPerBeat) * 1000)
+        finishTimerRef.current = window.setTimeout(() => {
+          if (sessionActiveRef.current) finalizeSession()
+        }, totalMs)
+        setFeedback({ kind: 'info', text: `倒计时 ${bpb} 拍后开始 · ${curBpm} BPM` })
+      } else {
+        setFeedback({
+          kind: 'info',
+          text:
+            curLesson.kind === 'chord_check'
+              ? '按住和弦，从高亮弦开始一根根慢拨'
+              : curLesson.kind === 'chord_switch'
+                ? '按好第一个和弦并扫响它，系统自动切下一个'
+                : curLesson.kind === 'strum'
+                  ? '按提示方向扫响当前和弦'
+                  : '准备就绪，直接拨响高亮音',
+        })
+      }
+    },
+    [finalizeSession, playClick, resetSession, startListen],
+  )
+
+  useEffect(() => {
+    startSessionRef.current = startSession
+  }, [startSession])
+
+  const startSwitchChallenge = useCallback(async () => {
+    await startSession('follow')
+    switchChallengeActiveRef.current = true
+    setSwitchChallengeSecLeft(60)
+    const startAt = Date.now()
+    switchTimerRef.current = window.setInterval(() => {
+      const elapsed = Math.floor((Date.now() - startAt) / 1000)
+      const left = Math.max(0, 60 - elapsed)
+      setSwitchChallengeSecLeft(left)
+      if (left <= 0) {
+        if (switchTimerRef.current !== null) {
+          window.clearInterval(switchTimerRef.current)
+          switchTimerRef.current = null
+        }
+        switchChallengeActiveRef.current = false
+        sessionActiveRef.current = false
+        setSessionActive(false)
+        const count = switchCountRef.current
+        const curLesson = lessonRef.current
+        const target = curLesson.switchTargetPerMin ?? 25
+        setSwitchBestMap((prev) => ({
+          ...prev,
+          [curLesson.id]: Math.max(prev[curLesson.id] ?? 0, count),
+        }))
+        if (count >= Math.min(target, 20)) {
+          setCompletedLessons((prev) => (prev.includes(curLesson.id) ? prev : [...prev, curLesson.id]))
+        }
+        setFeedback({
+          kind: count >= target ? 'ok' : 'info',
+          text: `60 秒挑战结束：干净切换 ${count} 次（目标 ${target} 次）`,
+        })
+      }
+    }, 250)
+  }, [startSession])
+
+  const handleBpmChange = useCallback(
+    (next: number) => {
+      const clamped = Math.max(40, Math.min(160, next))
+      setBpm(clamped)
+      bpmRef.current = clamped
+      if (sessionActiveRef.current && modeRef.current === 'speed') {
+        void startSession('speed')
+      }
+    },
+    [startSession],
+  )
+
+  const playDemo = useCallback(() => {
+    if (demoPlaying) {
+      stopDemo()
+      return
+    }
+    resetSession()
+    const gen = ++demoGenRef.current
+    setDemoPlaying(true)
+    const secPerBeat = 60 / Math.max(40, bpm)
+
+    if (lesson.kind === 'strum' && activeStrumEvents.length > 0) {
+      const events: Array<{ freq: number; atSec: number; durSec: number }> = []
+      activeStrumEvents.forEach((ev, i) => {
+        const chord = OPEN_CHORDS.find((c) => c.name === ev.chordName)
+        if (!chord) return
+        const strings = chord.frets
+          .map((fret, s) => (fret === null ? null : { s, midi: OPEN_MIDI[s] + fret }))
+          .filter((x): x is { s: number; midi: number } => x !== null)
+        const ordered = ev.dir === 'D' ? strings : [...strings].reverse().slice(0, 4)
+        ordered.forEach((item, k) => {
+          events.push({
+            freq: midiToFrequency(item.midi),
+            atSec: ev.beat * secPerBeat + k * 0.022,
+            durSec: secPerBeat * 0.75,
+          })
+        })
+        const t = window.setTimeout(() => {
+          if (demoGenRef.current === gen) {
+            setDemoIdxs([i])
+            setCursorIdx(i)
+          }
+        }, ev.beat * secPerBeat * 1000)
+        demoTimersRef.current.push(t)
+      })
+      void playNotes(events)
+      const endSec = activeStrumEvents[activeStrumEvents.length - 1].beat * secPerBeat + secPerBeat
+      demoTimersRef.current.push(
+        window.setTimeout(() => {
+          if (demoGenRef.current === gen) {
+            setDemoIdxs([])
+            setDemoPlaying(false)
+            setCursorIdx(0)
+          }
+        }, endSec * 1000),
+      )
+      return
+    }
+
+    const demoSource =
+      lesson.kind === 'chord_switch' && lesson.switchPair
+        ? buildChordCheckNotes(lesson.switchPair)
+        : activeNotes
+    const events = demoSource.map((note, i) => ({
+      freq: midiToFrequency(note.midi),
+      atSec: beatOf(note, i) * secPerBeat,
+      durSec: secPerBeat * 0.85,
+    }))
+    void playNotes(events)
+    demoSource.forEach((_, i) => {
+      const t = window.setTimeout(() => {
+        if (demoGenRef.current === gen) {
+          setDemoIdxs([i])
+          setCursorIdx(i)
+        }
+      }, beatOf(demoSource[i], i) * secPerBeat * 1000)
+      demoTimersRef.current.push(t)
+    })
+    const endSec = demoSource.length
+      ? beatOf(demoSource[demoSource.length - 1], demoSource.length - 1) * secPerBeat + secPerBeat
+      : 0.5
+    demoTimersRef.current.push(
+      window.setTimeout(() => {
+        if (demoGenRef.current === gen) {
+          setDemoIdxs([])
+          setDemoPlaying(false)
+          setCursorIdx(0)
+        }
+      }, endSec * 1000),
+    )
+  }, [activeNotes, activeStrumEvents, bpm, demoPlaying, lesson.kind, lesson.switchPair, resetSession, stopDemo])
+
+  const selectLesson = useCallback(
+    (next: Lesson) => {
+      setSelectedLessonId(next.id)
+      setLoopBarIdx(null)
+      setAutoLoop(false)
+      setGuideExpanded(true)
+      const targetBpm = bpmByLesson[next.id] ?? next.targetBpm
+      setBpm(targetBpm)
+      bpmRef.current = targetBpm
+      resetSession()
+    },
+    [bpmByLesson, resetSession],
+  )
+
+  const goToNextLesson = useCallback(() => {
+    if (lessonIdx >= 0 && lessonIdx + 1 < LESSONS.length) {
+      selectLesson(LESSONS[lessonIdx + 1])
+    } else {
+      selectLesson(getNextRecommendedLesson(completedLessons))
+    }
+  }, [completedLessons, lessonIdx, selectLesson])
+
+  const goToPrevLesson = useCallback(() => {
+    if (lessonIdx > 0) selectLesson(LESSONS[lessonIdx - 1])
+  }, [lessonIdx, selectLesson])
+
+  // Keyboard shortcuts for hands-on-guitar ergonomics
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      const inInput =
+        target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT'
+      if (e.key === 'Escape') {
+        if (report || simpleSummary) {
+          setReport(null)
+          setSimpleSummary(null)
+        } else if (courseDrawerOpen) {
+          setCourseDrawerOpen(false)
+        } else if (sessionActiveRef.current) {
+          resetSession()
+        }
+        return
+      }
+      if (inInput) return
+      if (e.code === 'Space') {
+        e.preventDefault()
+        if (document.activeElement instanceof HTMLButtonElement) {
+          document.activeElement.blur()
+        }
+        if (sessionActiveRef.current) resetSession()
+        else void startSession('follow')
+      } else if (e.key === 'l' || e.key === 'L') {
+        setAutoLoop((v) => !v)
+      } else if (e.key === 'd' || e.key === 'D') {
+        playDemo()
+      } else if (e.key === 'r' || e.key === 'R') {
+        resetSession()
+      } else if (e.key === 'm' || e.key === 'M') {
+        setMetronomeOn((v) => !v)
+      } else if (e.key === 'c' || e.key === 'C') {
+        setCourseDrawerOpen((v) => !v)
+      } else if (e.key === '[') {
+        goToPrevLesson()
+      } else if (e.key === ']') {
+        goToNextLesson()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [courseDrawerOpen, goToNextLesson, goToPrevLesson, playDemo, report, resetSession, simpleSummary, startSession])
+
+  const handleCalibrateNoise = () => {
+    if (!liveRunning || calibrating) return
+    setCalibrating(true)
+    calibratingRef.current = true
+    calibratePeakRef.current = 0
+    setFeedback({ kind: 'info', text: '请保持琴弦安静 0.6 秒，正在测定底噪…' })
+    window.setTimeout(() => {
+      calibratingRef.current = false
+      setCalibrating(false)
+      const measured = Math.max(0.004, Math.min(0.06, Math.round(calibratePeakRef.current * 1.8 * 1000) / 1000))
+      setNoiseFloor(measured)
+      trackerRef.current?.setNoiseFloor(measured)
+      saveAudioPref('gate', measured)
+      const db = (20 * Math.log10(measured)).toFixed(0)
+      setFeedback({ kind: 'ok', text: `底噪校准完成，已设置门限 ${db} dB` })
+    }, 650)
+  }
+
+  const handleStartLatencyCalib = async () => {
+    if (!handleRef.current) await startListen()
+    const ctx = handleRef.current?.context
+    if (!ctx) return
+    if (ctx.state === 'suspended') await ctx.resume().catch(() => undefined)
+    resetSession()
+    calibTimersRef.current.forEach((t) => window.clearTimeout(t))
+    calibTimersRef.current = []
+
+    const step = 0.75
+    const base = ctx.currentTime + 0.15
+    const captureClicks: number[] = []
+    for (let i = 0; i < 8; i++) {
+      const t = base + i * step
+      playClick(t, i >= 2)
+      if (i >= 2) captureClicks.push(t)
+    }
+    calibClickTimesRef.current = captureClicks
+    calibOffsetsRef.current = []
+    calibActiveRef.current = true
+    setLatencyCalibHits(0)
+    setFeedback({ kind: 'info', text: '从第 3 声开始跟着每一拍轻拨空弦（共 6 下）' })
+
+    const endTimer = window.setTimeout(() => {
+      if (!calibActiveRef.current) return
+      calibActiveRef.current = false
+      setLatencyCalibHits(null)
+      if (calibOffsetsRef.current.length >= 2) {
+        const sorted = [...calibOffsetsRef.current].sort((a, b) => a - b)
+        const medianSec = sorted[Math.floor(sorted.length / 2)]
+        const ms = Math.max(-100, Math.min(250, Math.round(medianSec * 1000)))
+        setLatencyOffsetMs(ms)
+        latencyMsRef.current = ms
+        saveAudioPref('latency', ms)
+        setFeedback({ kind: 'ok', text: `节拍延迟校准完成：已补偿 ${ms > 0 ? `+${ms}` : ms} ms` })
+      } else {
+        setFeedback({ kind: 'bad', text: '有效拨弦不足，请调高增益或靠近节拍再试' })
+      }
+    }, Math.round((0.15 + 8 * step + 0.3) * 1000))
+    calibTimersRef.current.push(endTimer)
+  }
+
+  const currentNote = activeNotes[Math.min(cursorIdx, Math.max(0, activeNotes.length - 1))]
+  const guideNote = demoIdxs.length > 0 ? activeNotes[demoIdxs[0]] : currentNote
+
+  const detectedMarkers: DetectedMarker[] = useMemo(() => {
+    if (lesson.kind === 'strum' || lesson.kind === 'chord_switch') {
+      const targetChordName =
+        lesson.kind === 'strum'
+          ? activeStrumEvents[Math.min(cursorIdx, Math.max(0, activeStrumEvents.length - 1))]?.chordName
+          : lesson.switchPair?.[switchTargetIdx]
+      const chord = OPEN_CHORDS.find((c) => c.name === targetChordName)
+      if (!chord || liveChordPcs.length === 0) return []
+      const out: DetectedMarker[] = []
+      chord.frets.forEach((fret, s) => {
+        if (fret === null) return
+        const midi = OPEN_MIDI[s] + fret
+        if (liveChordPcs.includes(pitchClass(midi))) {
+          out.push({ stringIdx: s, fret, label: midiToPcName(midi), state: 'correct' })
+        }
+      })
+      return out
+    }
+    if (!livePitch) return []
+    const pos = chooseDetectedPosition(
+      livePitch.midi,
+      OPEN_MIDI,
+      currentNote ? { stringIdx: currentNote.stringIdx, fret: currentNote.fret } : null,
+    )
+    if (!pos) return []
+    const isMatch =
+      currentNote !== undefined &&
+      livePitch.midi === currentNote.midi &&
+      Math.abs(livePitch.cents) <= PASS_CENTS
+    return [
+      {
+        stringIdx: pos.stringIdx,
+        fret: pos.fret,
+        label: livePitch.note,
+        state: isMatch ? 'correct' : sessionActive ? 'wrong' : 'free',
+      },
+    ]
+  }, [activeStrumEvents, currentNote, cursorIdx, lesson.kind, lesson.switchPair, liveChordPcs, livePitch, sessionActive, switchTargetIdx])
+
+  const mainlineLessons = useMemo(() => LESSONS.filter((l) => l.module <= 3), [])
+  const mainlineDone = useMemo(
+    () => mainlineLessons.filter((l) => completedLessons.includes(l.id)).length,
+    [completedLessons, mainlineLessons],
+  )
+
+  const maxFretNeeded = useMemo(() => {
+    const maxF = activeNotes.reduce((m, n) => Math.max(m, n.fret), 0)
+    return maxF <= 5 ? 7 : 12
+  }, [activeNotes])
+
+  const totalCount =
+    lesson.kind === 'strum'
+      ? Math.max(1, activeStrumEvents.length)
+      : Math.max(1, activeNotes.length)
+  const progressPct = Math.min(100, Math.round((cursorIdx / totalCount) * 100))
+
+  const activeChordObj = useMemo(() => {
+    if (lesson.kind === 'strum') {
+      const ev = activeStrumEvents[Math.min(cursorIdx, Math.max(0, activeStrumEvents.length - 1))]
+      return OPEN_CHORDS.find((c) => c.name === ev?.chordName) ?? null
+    }
+    if (currentNote?.chordName) {
+      return OPEN_CHORDS.find((c) => c.name === currentNote.chordName) ?? null
+    }
+    return null
+  }, [activeStrumEvents, currentNote, cursorIdx, lesson.kind])
+
+  const switchPairChords = useMemo(() => {
+    if (lesson.kind !== 'chord_switch' || !lesson.switchPair) return null
+    const a = OPEN_CHORDS.find((c) => c.name === lesson.switchPair![0])
+    const b = OPEN_CHORDS.find((c) => c.name === lesson.switchPair![1])
+    if (!a || !b) return null
+    const anchors: number[] = []
+    for (let s = 0; s < 6; s++) {
+      if (a.frets[s] !== null && a.frets[s]! > 0 && a.frets[s] === b.frets[s] && a.fingers[s] === b.fingers[s]) {
+        anchors.push(s)
+      }
+    }
+    return { a, b, anchors }
+  }, [lesson.kind, lesson.switchPair])
+
+  const speedPresets = [
+    { label: '慢 70%', bpm: Math.max(40, Math.round(lesson.targetBpm * 0.7)) },
+    { label: '中 85%', bpm: Math.max(40, Math.round(lesson.targetBpm * 0.85)) },
+    { label: '原速', bpm: lesson.targetBpm },
+  ]
+
+  const uniqueBars = useMemo(() => {
+    const map = new Map<number, string | undefined>()
+    if (lesson.kind === 'strum') {
+      fullStrumEvents.forEach((ev) => {
+        if (!map.has(ev.barIdx)) map.set(ev.barIdx, ev.chordName)
+      })
+    } else {
+      fullNotes.forEach((n, i) => {
+        const b = n.barIdx ?? Math.floor(i / 4)
+        if (!map.has(b)) map.set(b, n.chordName)
+      })
+    }
+    return [...map.entries()].map(([barIdx, chordName]) => ({ barIdx, chordName }))
+  }, [fullNotes, fullStrumEvents, lesson.kind])
+
+  const stageBorderClass =
+    feedback?.kind === 'ok'
+      ? 'border-emerald-500/60'
+      : feedback?.kind === 'bad'
+        ? 'border-amber-500/60'
+        : 'border-[var(--border2)]'
+
   return (
-    <>
-      <header className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-3  lg:px-6">
-        <div className="min-w-0">
-          <p className="text-xs text-[var(--faint)]">
-            吉他入门 / 现代指弹 · {lesson.elective ? '选修 · 音阶与指板实验室' : STAGES[lesson.module].title} /
-          </p>
-          <p className="truncate font-medium">
-            {lesson.scale
-              ? `${scale.name.replace(/\(.*\)/, '').trim()} (Pattern ${patternIdx + 1})`
-              : lesson.title}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => (liveRunning ? stopListen() : void startListen())}
-          title={liveError ?? (liveRunning ? '点击停止声卡监听' : '点击开启声卡监听（线路输入）')}
-          className={`flex min-w-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm ${
-            liveError
-              ? 'border-red-500/40 bg-red-500/10 text-red-500'
-              : liveRunning
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
-                : 'border-[var(--border)] bg-[var(--sunken)] text-[var(--muted)] hover:bg-[var(--track)]    dark:hover:bg-[var(--sunken)]'
-          }`}
-        >
-          <Mic className="size-4 shrink-0" aria-hidden />
-          <span className="truncate">
-            {liveError
-              ? `监听失败：${liveError}`
-              : liveRunning
-                ? `声卡监听中 · ${deviceLabel ?? '音频输入'}`
-                : '开启声卡监听'}
-          </span>
-        </button>
-        <span className="ml-auto flex items-center gap-2">
-          <span className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-3 py-1.5 text-sm  ">
-            <span className="text-[var(--faint)]">{bpm} BPM · 4/4 拍</span>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* 1. Top Context Bar */}
+      <div className="shrink-0 border-b border-[var(--border)] bg-[var(--panel)]/65 px-4 py-2 lg:px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+          {/* Left: Course Drawer Trigger + Prev/Next + Lesson Title + Tips */}
+          <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => setPlaying((v) => !v)}
-              aria-label={playing ? '暂停' : '播放'}
-              className="text-[var(--faint)] hover:text-[var(--text)]  dark:hover:text-white"
+              onClick={() => setCourseDrawerOpen(true)}
+              className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--panel)] px-2.5 py-1.5 text-xs font-semibold hover:border-[rgb(var(--acc)/0.6)] hover:bg-[var(--sunken)]"
+              title="打开课程目录 (C)"
             >
-              {playing ? <Pause className="size-4" aria-hidden /> : <Play className="size-4" aria-hidden />}
+              <Menu className="size-3.5 text-[rgb(var(--acc))]" aria-hidden />
+              <span>Stage {lesson.module}</span>
+              <span className="hidden text-[var(--faint)] sm:inline">· {mainlineDone}/{mainlineLessons.length}</span>
             </button>
-            <input
-              type="range"
-              min={50}
-              max={160}
-              value={bpm}
-              onChange={(e) => setBpm(Number(e.target.value))}
-              className="w-20 accent-[rgb(var(--acc))]"
-              aria-label="速度 BPM"
-            />
-          </span>
-          <span className="hidden rounded-lg border border-[var(--border)] bg-[var(--panel)] px-3 py-1.5 text-sm whitespace-nowrap text-[var(--muted)]    2xl:block">
-            本轮进度：{progressPct}%
-          </span>
-          <AccentPicker />
-          <ThemeToggle />
-          <button type="button" className="rounded-lg p-1.5 text-[var(--faint)] hover:bg-[var(--track)]  dark:hover:bg-[var(--sunken)]">
-            <Bell className="size-5" aria-hidden />
-          </button>
-          <button type="button" className="rounded-lg p-1.5 text-[var(--faint)] hover:bg-[var(--track)]  dark:hover:bg-[var(--sunken)]">
-            <CircleUserRound className="size-5" aria-hidden />
-          </button>
-        </span>
-      </header>
 
-      <main className="grid min-h-0 flex-1 gap-4 overflow-y-auto p-4 lg:p-6 xl:grid-cols-[minmax(0,1fr)_340px] xl:grid-rows-[minmax(0,1fr)] xl:overflow-visible">
-        <div className="flex min-h-0 min-w-0 flex-col gap-4 xl:flex-row">
-          <section className={`${panel} flex w-full shrink-0 flex-col xl:w-52 xl:min-h-0`} aria-label="指弹学习路径">
-            <h2 className="text-sm font-semibold">指弹学习路径</h2>
-            <div className="mt-2 flex gap-1.5 overflow-x-auto xl:flex-col xl:overflow-visible" role="tablist" aria-label="学习阶段">
-              {STAGES.map((stage, si) => {
-                const main = LESSONS.filter((l) => l.module === si && !l.locked && !l.warmup && !l.elective)
-                const done = main.filter((l) => completedLessons.includes(l.id)).length
-                const selected = openStage === si
-                return (
-                  <button
-                    key={stage.title}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setOpenStage(si)}
-                    className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-left transition-colors xl:w-full ${
-                      selected
-                        ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.1)]'
-                        : 'border-[var(--border)] hover:bg-[var(--sunken)]  dark:hover:bg-[var(--sunken)]'
-                    }`}
-                  >
-                    <span className="block text-[11px] text-[var(--faint)]">
-                      Stage {si + 1}{main.length > 0 ? ` · ${done}/${main.length}` : ''}
-                    </span>
-                    <span className="block text-[13px] font-medium whitespace-nowrap xl:whitespace-normal">{stage.title}</span>
-                  </button>
-                )
-              })}
-            </div>
-            <p className="mt-2 hidden text-xs text-[var(--faint)] xl:block">{STAGES[openStage]?.goal}</p>
-            <div className="mt-2 flex max-h-56 min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-0.5 xl:max-h-none">
-              {LESSONS.filter((l) => l.module === openStage && !l.elective).map((l) => {
-                const lessonLocked = l.locked || !isUnlocked(l)
-                return (
-                  <button
-                    key={l.id}
-                    type="button"
-                    disabled={lessonLocked}
-                    title={l.locked ? '即将推出' : lessonLocked ? '完成上一课后解锁' : l.title}
-                    onClick={() => selectLesson(l)}
-                    className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-[13px] transition-colors ${
-                      lessonLocked
-                        ? 'cursor-not-allowed border-[var(--border)] text-[var(--ghost)] opacity-60  dark:text-[var(--ghost)]'
-                        : selectedLessonId === l.id
-                          ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.1)] font-medium text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]'
-                          : 'border-[var(--border)] hover:bg-[var(--sunken)]  dark:hover:bg-[var(--sunken)] '
-                    }`}
-                  >
-                    {completedLessons.includes(l.id) ? (
-                      <Check className="size-3.5 shrink-0 text-emerald-500" aria-hidden />
-                    ) : lessonLocked ? (
-                      <Lock className="size-3.5 shrink-0 text-[var(--ghost)]" aria-hidden />
-                    ) : (
-                      <span className="size-3.5 shrink-0" aria-hidden />
-                    )}
-                    <span className="min-w-0 flex-1 truncate">{l.title}</span>
-                    {l.warmup && (
-                      <span className="shrink-0 rounded-full bg-[var(--sunken)] px-1.5 py-0.5 text-[10px] text-[var(--faint)] ">
-                        热身
-                      </span>
-                    )}
-                    {bpmByLesson[l.id] !== undefined && (
-                      <span className="hidden shrink-0 text-xs text-[var(--faint)] min-[1500px]:inline ">
-                        最佳 {bpmByLesson[l.id]}
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-            <div className="mt-2 border-t border-[var(--border)] pt-2 ">
-              <h3 className="text-xs font-medium text-[var(--faint)]">选修 · 音阶与指板实验室</h3>
-              <div className="mt-1.5 flex flex-col gap-1">
-                {LESSONS.filter((l) => l.elective).map((l) => (
-                  <button
-                    key={l.id}
-                    type="button"
-                    title={l.title}
-                    onClick={() => selectLesson(l)}
-                    className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-[13px] transition-colors ${
-                      selectedLessonId === l.id
-                        ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.1)] font-medium text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]'
-                        : 'border-[var(--border)] hover:bg-[var(--sunken)]  dark:hover:bg-[var(--sunken)] '
-                    }`}
-                  >
-                    {completedLessons.includes(l.id) ? (
-                      <Check className="size-3.5 shrink-0 text-emerald-500" aria-hidden />
-                    ) : (
-                      <span className="size-3.5 shrink-0" aria-hidden />
-                    )}
-                    <span className="min-w-0 flex-1 truncate">{l.title}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
-
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
-          {lesson.scale ? (
-          <section className={panel}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-semibold">音阶专项练习 · 循环渐进</h2>
-              <div className="flex flex-wrap gap-1">
-                {SCALES.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => selectScale(s.id)}
-                    className={`rounded-md px-2.5 py-1 text-xs ${
-                      scaleId === s.id
-                        ? 'bg-[var(--track)] font-medium text-[var(--text)]  dark:text-white'
-                        : 'text-[var(--faint)] hover:bg-[var(--track)]  dark:hover:bg-[var(--sunken)]'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="mt-4 flex flex-wrap items-center gap-2">
+            <div className="flex items-center rounded-lg border border-[var(--border)] bg-[var(--panel)]">
               <button
                 type="button"
-                onClick={() => selectPattern((patternIdx + 1) % PATTERN_STARTS.length)}
-                className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--sunken)] px-3 py-2 text-sm  "
-                title="点击切换指型"
+                disabled={lessonIdx <= 0}
+                onClick={goToPrevLesson}
+                aria-label="上一课 ([)"
+                title="上一课 ([)"
+                className="p-1.5 text-[var(--muted)] hover:bg-[var(--sunken)] disabled:opacity-35"
               >
-                当前音阶：{scale.name} · 第{patternIdx + 1}把位/指型 (Pattern {patternIdx + 1})
-                <ChevronDown className="size-4 text-[var(--faint)]" aria-hidden />
+                <ChevronLeft className="size-3.5" />
               </button>
-              <span className="ml-auto">{renderPracticeSteps()}</span>
+              <button
+                type="button"
+                disabled={lessonIdx < 0 || lessonIdx >= LESSONS.length - 1}
+                onClick={goToNextLesson}
+                aria-label="下一课 (])"
+                title="下一课 (])"
+                className="border-l border-[var(--border)] p-1.5 text-[var(--muted)] hover:bg-[var(--sunken)] disabled:opacity-35"
+              >
+                <ChevronRight className="size-3.5" />
+              </button>
             </div>
-          </section>
-          ) : (
-          <section className={panel}>
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-              <div className="min-w-64 flex-1">
-                <div className="flex items-center gap-2">
-                  <h2 className="font-semibold">{lesson.title}</h2>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[11px] ${
-                      completedLessons.includes(lesson.id)
-                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
-                        : 'bg-[rgb(var(--acc)/0.1)] text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]'
-                    }`}
-                  >
-                    {completedLessons.includes(lesson.id) ? '已完成' : '进行中'}
+
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="truncate text-sm font-bold sm:text-base">{lesson.title}</h1>
+                {completedLessons.includes(lesson.id) && (
+                  <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-300">
+                    已掌握
                   </span>
-                  {lessonChord && (
-                    <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--faint)]  ">
-                      推测和弦：{lessonChord}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 line-clamp-2 text-sm text-[var(--faint)]" title={lesson.desc}>{lesson.desc}</p>
-              </div>
-              <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm ">
-                <span className="text-xs text-[var(--faint)]">目标速度</span>
-                <span className="font-semibold">{lesson.targetBpm} BPM</span>
-                {bpmByLesson[lesson.id] !== undefined && (
-                  <span className="text-xs text-[var(--faint)]">最佳 {bpmByLesson[lesson.id]}</span>
                 )}
               </div>
-              {renderPracticeSteps()}
             </div>
-            {lesson.chordArp && (
-              <div className="mt-3 flex flex-wrap items-center gap-1.5 text-sm">
-                <span className="text-xs text-[var(--faint)]">
-                  分解图案（{lesson.progression?.join(' – ')}）：
+
+            {/* Toggle Lesson Guide */}
+            <button
+              type="button"
+              onClick={() => setGuideExpanded((v) => !v)}
+              className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors ${
+                guideExpanded
+                  ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] font-medium text-[rgb(var(--acc))]'
+                  : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)] hover:text-[var(--text)]'
+              }`}
+            >
+              <BookOpen className="size-3.5" aria-hidden />
+              <span className="hidden sm:inline">教学</span>
+            </button>
+          </div>
+
+          {/* Right: Compact Audio Status Pill */}
+          <AudioControlBar
+            devices={audioDevices}
+            deviceId={deviceId}
+            channelCount={channelCount}
+            channelMode={channelMode}
+            gain={gain}
+            noiseFloor={noiseFloor}
+            latencyOffsetMs={latencyOffsetMs}
+            levelRms={levelRms}
+            liveRunning={liveRunning}
+            listenStarting={listenStarting}
+            ctxSuspended={ctxSuspended}
+            liveError={liveError}
+            deviceLabel={deviceLabel}
+            livePitch={livePitch}
+            expectedMidi={
+              currentNote && lesson.kind !== 'strum' && lesson.kind !== 'chord_switch'
+                ? currentNote.midi
+                : null
+            }
+            calibrating={calibrating}
+            latencyCalibHits={latencyCalibHits}
+            onToggleListen={() => (liveRunning ? stopListen() : void startListen())}
+            onDeviceChange={(v) => {
+              setDeviceId(v)
+              saveAudioPref('device', v)
+              stopListen()
+              void startListen(v)
+            }}
+            onChannelModeChange={(m) => {
+              setChannelMode(m)
+              saveAudioPref('channel', m)
+              handleRef.current?.setChannelMode(m)
+            }}
+            onGainChange={(g) => {
+              setGain(g)
+              saveAudioPref('gain', g)
+              handleRef.current?.setGain(g)
+            }}
+            onNoiseFloorChange={(f) => {
+              setNoiseFloor(f)
+              saveAudioPref('gate', f)
+              trackerRef.current?.setNoiseFloor(f)
+            }}
+            onLatencyOffsetChange={(ms) => {
+              setLatencyOffsetMs(ms)
+              latencyMsRef.current = ms
+              saveAudioPref('latency', ms)
+            }}
+            onCalibrateNoise={handleCalibrateNoise}
+            onStartLatencyCalib={() => void handleStartLatencyCalib()}
+          />
+        </div>
+      </div>
+
+      {/* 2. Center Hero Practice Stage */}
+      <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3 lg:px-6">
+        <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center gap-3">
+          {/* Structured Lesson Teaching Guide */}
+          <LessonGuidePanel
+            key={lesson.id}
+            lesson={lesson}
+            expanded={guideExpanded}
+            onToggle={() => setGuideExpanded((v) => !v)}
+          />
+
+          {/* Optional 1-line sub-config strip */}
+          {(lesson.evalKind === 'spider' ||
+            lesson.evalKind === 'f532132' ||
+            lesson.arp53231323 ||
+            lesson.travisStage ||
+            lesson.scale) && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--panel)]/80 px-3 py-2 text-xs">
+              {lesson.evalKind === 'spider' && (
+                <>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[var(--faint)]">指序：</span>
+                    {SPIDER_PATTERNS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setSpiderPattern(p.id)
+                          resetSession()
+                        }}
+                        className={`rounded-md border px-2 py-0.5 ${
+                          spiderPattern === p.id
+                            ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                            : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                        }`}
+                      >
+                        {p.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[var(--faint)]">品位：</span>
+                    {[1, 3, 5, 7].map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => {
+                          setSpiderStartFret(f)
+                          resetSession()
+                        }}
+                        className={`rounded-md border px-2 py-0.5 tabular-nums ${
+                          spiderStartFret === f
+                            ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                            : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                        }`}
+                      >
+                        {f}品
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[var(--faint)]">拍值：</span>
+                    {([['quarter', '四分'], ['eighth', '八分']] as const).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setSpiderSubdiv(id)
+                          resetSession()
+                        }}
+                        className={`rounded-md border px-2 py-0.5 ${
+                          spiderSubdiv === id
+                            ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                            : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {(lesson.evalKind === 'f532132' || lesson.arp53231323) && (
+                <>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[var(--faint)]">和弦组合：</span>
+                    {F532132_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setF532132Preset(p.id)
+                          setLoopBarIdx(null)
+                          resetSession()
+                        }}
+                        className={`rounded-md border px-2 py-0.5 ${
+                          f532132Preset === p.id
+                            ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                            : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[var(--muted)]">
+                    <input
+                      type="checkbox"
+                      checked={f532132RootBass}
+                      onChange={(e) => {
+                        setF532132RootBass(e.target.checked)
+                        resetSession()
+                      }}
+                      className="accent-[rgb(var(--acc))]"
+                    />
+                    自动跟根音（G/Em 6弦 · Dm 4弦）
+                  </label>
+                </>
+              )}
+
+              {lesson.travisStage && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[var(--faint)]">阶段：</span>
+                  {([
+                    ['step1', '第1阶 · Am 双低音'],
+                    ['step2', '第2阶 · 拇指+食指'],
+                    ['step3', '第3阶 · 完整 Travis 图案'],
+                  ] as const).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setTravisStep(id)
+                        resetSession()
+                      }}
+                      className={`rounded-md border px-2.5 py-0.5 ${
+                        travisStep === id
+                          ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                          : 'border-[var(--border)] text-[var(--muted)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {lesson.scale && (
+                <>
+                  <div className="flex flex-wrap gap-1">
+                    {SCALES.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => {
+                          setScaleId(s.id)
+                          resetSession()
+                        }}
+                        className={`rounded-md border px-2 py-0.5 ${
+                          scaleId === s.id
+                            ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                            : 'border-[var(--border)] text-[var(--muted)]'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[var(--faint)]">把位：</span>
+                    {PATTERN_STARTS.map((start, i) => (
+                      <button
+                        key={start}
+                        type="button"
+                        onClick={() => {
+                          setPatternIdx(i)
+                          resetSession()
+                        }}
+                        className={`rounded-md border px-2 py-0.5 tabular-nums ${
+                          patternIdx === i
+                            ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                            : 'border-[var(--border)] text-[var(--muted)]'
+                        }`}
+                      >
+                        {start}品
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Hero Stage Card */}
+          <section
+            className={`relative overflow-hidden rounded-2xl border bg-[var(--panel)] shadow-sm transition-colors ${stageBorderClass}`}
+          >
+            {/* Arm's-Length Prompt Banner */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--sunken)]/40 px-4 py-3 sm:px-5">
+              {lesson.kind === 'chord_check' ? (
+                <div className="flex items-center gap-3">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--acc))] text-base font-bold text-white">
+                    {currentNote?.chordName ?? '✓'}
+                  </span>
+                  <div>
+                    <p className="text-base font-bold sm:text-lg">
+                      {currentNote
+                        ? `拨响 ${currentNote.chordName} 的 ${6 - currentNote.stringIdx}弦${currentNote.fret === 0 ? '空弦' : `${currentNote.fret}品`}（${midiToNoteName(currentNote.midi)}）`
+                        : '全部弦验音完成！'}
+                    </p>
+                    <p className="text-xs text-[var(--faint)]">按住和弦从低音弦到 1 弦一根根慢拨</p>
+                  </div>
+                </div>
+              ) : lesson.kind === 'chord_switch' ? (
+                <div className="flex items-center gap-3">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--acc))] text-base font-bold text-white">
+                    {lesson.switchPair?.[switchTargetIdx] ?? '↔'}
+                  </span>
+                  <div>
+                    <p className="text-base font-bold sm:text-lg">
+                      当前目标：切到{' '}
+                      <span className="text-[rgb(var(--acc))]">{lesson.switchPair?.[switchTargetIdx]}</span> 和弦并扫响
+                    </p>
+                    <p className="text-xs text-[var(--faint)]">
+                      已切换 {switchCount} 次 · 历史最佳 {switchBestMap[lesson.id] ?? 0} / 目标{' '}
+                      {lesson.switchTargetPerMin ?? 30} 次
+                    </p>
+                  </div>
+                </div>
+              ) : lesson.kind === 'strum' ? (
+                <div className="flex items-center gap-3">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--acc))] text-xl font-bold text-white">
+                    {activeStrumEvents[Math.min(cursorIdx, Math.max(0, activeStrumEvents.length - 1))]?.dir === 'U'
+                      ? '↑'
+                      : '↓'}
+                  </span>
+                  <div>
+                    <p className="text-base font-bold sm:text-lg">
+                      {activeChordObj?.name ?? ''} 和弦 ·{' '}
+                      {activeStrumEvents[Math.min(cursorIdx, Math.max(0, activeStrumEvents.length - 1))]?.dir === 'U'
+                        ? '上扫 ↑（轻扫高音弦）'
+                        : '下扫 ↓'}
+                    </p>
+                    <p className="text-xs text-[var(--faint)]">
+                      第 {Math.min(cursorIdx + 1, Math.max(1, activeStrumEvents.length))} /{' '}
+                      {activeStrumEvents.length} 拍
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                guideNote && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--acc))] text-base font-bold text-white">
+                      {guideNote.finger || '♪'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-lg font-bold tracking-tight sm:text-xl">
+                        {6 - guideNote.stringIdx}弦{guideNote.fret === 0 ? '空弦' : `${guideNote.fret}品`}
+                        <span className="mx-1.5 text-[var(--faint)]">·</span>
+                        <span className="text-[rgb(var(--acc))]">{midiToNoteName(guideNote.midi)}</span>
+                      </p>
+                      {leftFingerFor(guideNote, activeNotes) !== null && (
+                        <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-xs font-semibold text-sky-600 dark:text-sky-300">
+                          左{leftFingerFor(guideNote, activeNotes)}指
+                        </span>
+                      )}
+                      {guideNote.finger && (
+                        <span className="rounded-md bg-[var(--sunken)] px-2 py-0.5 text-xs font-semibold text-[var(--muted)]">
+                          右{guideNote.finger}指
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )
+              )}
+
+              {/* Right-aligned Feedback Pill + Subtle Display Toggles */}
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {feedback && (
+                  <span
+                    key={feedback.text}
+                    className={`gx-pop rounded-full px-3 py-1 text-xs font-semibold ${
+                      feedback.kind === 'ok'
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                        : feedback.kind === 'bad'
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                          : 'bg-[var(--sunken)] text-[var(--muted)]'
+                    }`}
+                  >
+                    {feedback.text}
+                  </span>
+                )}
+
+                {lesson.kind !== 'chord_check' &&
+                  lesson.kind !== 'chord_switch' &&
+                  lesson.kind !== 'strum' && (
+                    <div className="flex items-center gap-1 text-[11px]">
+                      <span className="mr-1 tabular-nums text-[var(--faint)]">
+                        {Math.min(cursorIdx + 1, Math.max(1, activeNotes.length))}/{activeNotes.length}
+                      </span>
+                      {(['note', 'fret', 'none'] as LabelMode[]).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setLabelMode(m)}
+                          className={`rounded-md border px-1.5 py-0.5 ${
+                            labelMode === m
+                              ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] text-[rgb(var(--acc))]'
+                              : 'border-[var(--border)] text-[var(--faint)]'
+                          }`}
+                        >
+                          {m === 'note' ? '音名' : m === 'fret' ? '品位' : '隐藏'}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setShowLeftFinger((v) => !v)}
+                        className={`hidden rounded-md border px-1.5 py-0.5 sm:inline-block ${
+                          showLeftFinger
+                            ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] text-[rgb(var(--acc))]'
+                            : 'border-[var(--border)] text-[var(--faint)]'
+                        }`}
+                      >
+                        左指
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowRightFinger((v) => !v)}
+                        className={`hidden rounded-md border px-1.5 py-0.5 sm:inline-block ${
+                          showRightFinger
+                            ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] text-[rgb(var(--acc))]'
+                            : 'border-[var(--border)] text-[var(--faint)]'
+                        }`}
+                      >
+                        右指
+                      </button>
+                    </div>
+                  )}
+              </div>
+            </div>
+
+            {/* Thin progress bar across banner bottom */}
+            <div className="h-[3px] w-full bg-[var(--track)]">
+              <div
+                className="h-full bg-[rgb(var(--acc))] transition-all duration-150"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+
+            {/* Centered Count-In Overlay */}
+            {countInLeft > 0 && (
+              <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-[var(--bg)]/55 backdrop-blur-[2px]">
+                <span
+                  key={countInLeft}
+                  className="gx-pop flex size-24 items-center justify-center rounded-full bg-[rgb(var(--acc))] text-5xl font-black text-white shadow-2xl"
+                >
+                  {countInLeft}
                 </span>
-                {ARP_PATTERNS.map((p) => (
+                <span className="mt-2 rounded-full bg-[var(--panel)] px-3 py-1 text-xs font-semibold text-[var(--text)] shadow">
+                  准备第 1 拍
+                </span>
+              </div>
+            )}
+
+            {/* Instrument Stage Body */}
+            <div className="p-4 sm:p-5">
+              {lesson.kind === 'chord_check' ? (
+                <div className="flex flex-wrap items-center justify-center gap-6 lg:justify-start">
+                  <div className="flex flex-wrap gap-4">
+                    {(lesson.chordNames ?? []).map((name) => {
+                      const chord = OPEN_CHORDS.find((c) => c.name === name)
+                      if (!chord) return null
+                      const isCurChord = currentNote?.chordName === name
+                      return (
+                        <ChordDiagram
+                          key={name}
+                          chord={chord}
+                          size="lg"
+                          showLegend
+                          activeStringIdx={isCurChord && currentNote ? currentNote.stringIdx : null}
+                          stringStates={chordCheckStates[name]}
+                          highlighted={isCurChord}
+                        />
+                      )
+                    })}
+                  </div>
+
+                  {/* Horizontal 6-string status bars */}
+                  <div className="min-w-64 flex-1 space-y-3">
+                    {(lesson.chordNames ?? []).map((name) => {
+                      const chord = OPEN_CHORDS.find((c) => c.name === name)
+                      if (!chord) return null
+                      const states = chordCheckStates[name] ?? {}
+                      return (
+                        <div key={name} className="space-y-1.5">
+                          <p className="text-xs font-bold text-[var(--muted)]">{name} 和弦逐弦检查</p>
+                          {[5, 4, 3, 2, 1, 0].map((s) => {
+                            const fret = chord.frets[s]
+                            const st = states[s]
+                            const isCurrent =
+                              sessionActive &&
+                              currentNote?.chordName === name &&
+                              currentNote?.stringIdx === s
+                            return (
+                              <div
+                                key={s}
+                                className={`flex items-center justify-between rounded-xl border px-3.5 py-2 text-xs transition-colors ${
+                                  fret === null
+                                    ? 'border-[var(--border)] bg-[var(--sunken)]/30 opacity-45'
+                                    : st === 'ok'
+                                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
+                                      : st === 'muted'
+                                        ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                                        : st === 'wrong'
+                                          ? 'border-red-500/50 bg-red-500/10 text-red-500'
+                                          : isCurrent
+                                            ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                                            : 'border-[var(--border)] bg-[var(--sunken)]/50'
+                                }`}
+                              >
+                                <span className="font-medium">
+                                  {6 - s} 弦 · {fret === null ? '× 不弹' : fret === 0 ? '空弦' : `${fret} 品`}
+                                </span>
+                                <span className="font-semibold">
+                                  {fret === null
+                                    ? '跳过'
+                                    : st === 'ok'
+                                      ? '✓ 清晰'
+                                      : st === 'muted'
+                                        ? '⚠ 闷音/打品，请重拨'
+                                        : st === 'wrong'
+                                          ? '✗ 偏音'
+                                          : isCurrent
+                                            ? '● 待拨弦'
+                                            : '待检'}
+                                </span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              ) : lesson.kind === 'chord_switch' && switchPairChords ? (
+                <div className="flex flex-col items-center gap-4 py-2">
+                  <div className="flex flex-wrap items-center justify-center gap-6 sm:gap-10">
+                    <ChordDiagram
+                      chord={switchPairChords.a}
+                      size="lg"
+                      showLegend
+                      anchorStrings={switchPairChords.anchors}
+                      highlighted={switchTargetIdx === 0}
+                    />
+                    <div className="flex flex-col items-center gap-2">
+                      <span className="text-3xl font-bold text-[var(--faint)]">↔</span>
+                      {switchChallengeSecLeft !== null && (
+                        <span className="rounded-full bg-amber-500/15 px-3 py-1 text-sm font-bold tabular-nums text-amber-600 dark:text-amber-300">
+                          {switchChallengeSecLeft}s
+                        </span>
+                      )}
+                    </div>
+                    <ChordDiagram
+                      chord={switchPairChords.b}
+                      size="lg"
+                      showLegend
+                      anchorStrings={switchPairChords.anchors}
+                      highlighted={switchTargetIdx === 1}
+                    />
+                  </div>
+                </div>
+              ) : lesson.kind === 'strum' ? (
+                <div className="flex flex-wrap items-center gap-5 py-2">
+                  {activeChordObj && <ChordDiagram chord={activeChordObj} size="md" highlighted />}
+                  <div className="min-w-64 flex-1">
+                    {uniqueBars.length > 1 && (
+                      <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-[var(--faint)]">练习范围：</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLoopBarIdx(null)
+                            resetSession()
+                          }}
+                          className={`rounded-md border px-2 py-0.5 transition-colors ${
+                            loopBarIdx === null
+                              ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                              : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                          }`}
+                        >
+                          全部
+                        </button>
+                        {uniqueBars.map((b) => (
+                          <button
+                            key={b.barIdx}
+                            type="button"
+                            onClick={() => {
+                              setLoopBarIdx(b.barIdx)
+                              setAutoLoop(true)
+                              resetSession()
+                            }}
+                            className={`rounded-md border px-2 py-0.5 transition-colors ${
+                              loopBarIdx === b.barIdx
+                                ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                                : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                            }`}
+                          >
+                            {b.chordName ? `${b.chordName}·` : ''}第{b.barIdx + 1}小节
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <TabStaff
+                      notes={fullNotes}
+                      activeIdx={0}
+                      playheadBeat={playheadBeat}
+                      loopBarIdx={loopBarIdx}
+                      onToggleLoopBar={(b) => {
+                        setLoopBarIdx((prev) => (prev === b ? null : b))
+                        resetSession()
+                      }}
+                      strumEvents={fullStrumEvents}
+                      strumActiveIdx={
+                        loopBarIdx === null
+                          ? (demoIdxs[0] ?? Math.min(cursorIdx, Math.max(0, fullStrumEvents.length - 1)))
+                          : fullStrumEvents.findIndex((e) => e.barIdx === loopBarIdx) +
+                            Math.min(cursorIdx, Math.max(0, activeStrumEvents.length - 1))
+                      }
+                      strumErrorIdxs={errorIdxs}
+                      onSelectIdx={(i) => {
+                        cursorRef.current = i
+                        setCursorIdx(i)
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-4">
+                    {activeChordObj && (
+                      <div className="hidden sm:block">
+                        <ChordDiagram
+                          chord={activeChordObj}
+                          size="sm"
+                          activeStringIdx={currentNote?.stringIdx ?? null}
+                        />
+                      </div>
+                    )}
+                    <div className="h-[260px] min-w-0 flex-1 sm:h-[300px]">
+                      <Fretboard
+                        notes={activeNotes}
+                        targetIdx={Math.min(cursorIdx, Math.max(0, activeNotes.length - 1))}
+                        doneCount={cursorIdx}
+                        activeIdxs={demoIdxs}
+                        labelMode={practiceMode === 'sight' ? 'none' : labelMode}
+                        showRightFinger={showRightFinger}
+                        showLeftFinger={showLeftFinger}
+                        detectedPositions={detectedMarkers}
+                        errorIdxs={errorIdxs}
+                        maxFret={maxFretNeeded}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="mt-3 border-t border-[var(--border)] pt-3">
+                    {uniqueBars.length > 1 && (
+                      <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-[var(--faint)]">练习范围：</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLoopBarIdx(null)
+                            resetSession()
+                          }}
+                          className={`rounded-md border px-2 py-0.5 transition-colors ${
+                            loopBarIdx === null
+                              ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                              : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                          }`}
+                        >
+                          全部
+                        </button>
+                        {uniqueBars.map((b) => (
+                          <button
+                            key={b.barIdx}
+                            type="button"
+                            onClick={() => {
+                              setLoopBarIdx(b.barIdx)
+                              setAutoLoop(true)
+                              resetSession()
+                            }}
+                            className={`rounded-md border px-2 py-0.5 transition-colors ${
+                              loopBarIdx === b.barIdx
+                                ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                                : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                            }`}
+                          >
+                            {b.chordName ? `${b.chordName}·` : ''}第{b.barIdx + 1}小节
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <TabStaff
+                      notes={fullNotes}
+                      activeIdx={
+                        loopBarIdx === null
+                          ? (demoIdxs[0] ?? Math.min(cursorIdx, Math.max(0, fullNotes.length - 1)))
+                          : Math.max(
+                              0,
+                              fullNotes.findIndex((n, i) => (n.barIdx ?? Math.floor(i / 4)) === loopBarIdx) +
+                                Math.min(cursorIdx, Math.max(0, activeNotes.length - 1)),
+                            )
+                      }
+                      errorIdxs={errorIdxs}
+                      playheadBeat={playheadBeat}
+                      loopBarIdx={loopBarIdx}
+                      onToggleLoopBar={(b) => {
+                        setLoopBarIdx((prev) => (prev === b ? null : b))
+                        resetSession()
+                      }}
+                      onSelectIdx={(i) => {
+                        if (loopBarIdx === null) {
+                          cursorRef.current = i
+                          setCursorIdx(i)
+                        }
+                      }}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+        </div>
+      </main>
+
+      {/* 3. Bottom Fixed Transport Dock */}
+      <footer className="shrink-0 border-t border-[var(--border)] bg-[var(--panel)]/95 px-4 py-2.5 backdrop-blur lg:px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2.5">
+          {/* Left: Demo & Loop status */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={playDemo}
+              className={`flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                demoPlaying
+                  ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.12)] text-[rgb(var(--acc))]'
+                  : 'border-[var(--border2)] bg-[var(--sunken)]/70 text-[var(--text)] hover:bg-[var(--sunken)]'
+              }`}
+              title="示范听音 (D)"
+            >
+              <Volume2 className="size-3.5" aria-hidden />
+              <span>{demoPlaying ? '停止示范' : '示范听音'}</span>
+            </button>
+
+            {lesson.kind !== 'chord_check' && lesson.kind !== 'chord_switch' && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setAutoLoop((v) => !v)}
+                  title="循环练习整课或当前小节 (L)"
+                  className={`flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                    autoLoop
+                      ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]'
+                      : 'border-[var(--border2)] bg-[var(--sunken)]/70 text-[var(--muted)] hover:bg-[var(--sunken)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  <Repeat className="size-3.5" aria-hidden />
+                  <span>
+                    {autoLoop
+                      ? loopBarIdx !== null
+                        ? `循环第 ${loopBarIdx + 1} 小节`
+                        : '整课循环中'
+                      : '循环练习'}
+                  </span>
+                  {autoLoop && loopPassCount > 0 && (
+                    <span className="rounded-full bg-[rgb(var(--acc))] px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                      第{loopPassCount + 1}遍
+                    </span>
+                  )}
+                </button>
+                {loopBarIdx !== null && (
                   <button
-                    key={p.id}
                     type="button"
-                    aria-pressed={arpPattern === p.id}
                     onClick={() => {
-                      setArpPattern(p.id)
-                      resetProgress()
+                      setLoopBarIdx(null)
+                      resetSession()
                     }}
-                    className={`rounded-md border px-2 py-1 text-xs transition-colors ${
-                      arpPattern === p.id
-                        ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.1)] font-medium text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]'
-                        : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]   dark:hover:bg-[var(--sunken)]'
+                    title="切回整课范围"
+                    aria-label="切回整课范围"
+                    className="flex h-9 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--panel)] px-2 text-xs text-[var(--faint)] hover:bg-[var(--sunken)] hover:text-[var(--text)]"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Center: Big Primary Action Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            {lesson.kind === 'chord_switch' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    sessionActive && switchChallengeSecLeft === null
+                      ? resetSession()
+                      : void startSession('follow')
+                  }
+                  className={`flex h-10 items-center gap-1.5 rounded-xl px-5 text-sm font-semibold text-white shadow-sm transition-all ${
+                    sessionActive && switchChallengeSecLeft === null
+                      ? 'bg-red-600 hover:bg-red-500'
+                      : 'bg-[rgb(var(--acc))] hover:opacity-90'
+                  }`}
+                >
+                  {sessionActive && switchChallengeSecLeft === null ? (
+                    <Square className="size-3.5 fill-current" aria-hidden />
+                  ) : (
+                    <Play className="size-4 fill-current" aria-hidden />
+                  )}
+                  <span>{sessionActive && switchChallengeSecLeft === null ? '停止练习' : '自由切换'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    switchChallengeSecLeft !== null ? resetSession() : void startSwitchChallenge()
+                  }
+                  className={`flex h-10 items-center gap-1.5 rounded-xl border px-4 text-sm font-semibold transition-colors ${
+                    switchChallengeSecLeft !== null
+                      ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                      : 'border-[var(--border)] bg-[var(--sunken)] text-[var(--text)] hover:bg-[var(--track)]'
+                  }`}
+                >
+                  <Timer className="size-4" aria-hidden />
+                  <span>{switchChallengeSecLeft !== null ? `停止挑战 (${switchChallengeSecLeft}s)` : '60 秒挑战'}</span>
+                </button>
+              </>
+            ) : lesson.kind === 'chord_check' ? (
+              <button
+                type="button"
+                onClick={() => (sessionActive ? resetSession() : void startSession('follow'))}
+                className={`flex h-10 items-center gap-1.5 rounded-xl px-6 text-sm font-semibold text-white shadow-sm transition-all ${
+                  sessionActive ? 'bg-red-600 hover:bg-red-500' : 'bg-[rgb(var(--acc))] hover:opacity-90'
+                }`}
+              >
+                {sessionActive ? (
+                  <Square className="size-3.5 fill-current" aria-hidden />
+                ) : (
+                  <Play className="size-4 fill-current" aria-hidden />
+                )}
+                <span>{sessionActive ? '停止验音' : '开始逐弦验音'}</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    sessionActive && practiceMode === 'follow' ? resetSession() : void startSession('follow')
+                  }
+                  className={`flex h-10 items-center gap-1.5 rounded-xl px-5 text-sm font-semibold text-white shadow-sm transition-all ${
+                    sessionActive && practiceMode === 'follow'
+                      ? 'bg-red-600 hover:bg-red-500'
+                      : 'bg-[rgb(var(--acc))] hover:opacity-90'
+                  }`}
+                >
+                  {sessionActive && practiceMode === 'follow' ? (
+                    <Square className="size-3.5 fill-current" aria-hidden />
+                  ) : (
+                    <Play className="size-4 fill-current" aria-hidden />
+                  )}
+                  <span>{sessionActive && practiceMode === 'follow' ? '停止跟弹' : '跟弹学懂'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    sessionActive && practiceMode === 'speed' ? resetSession() : void startSession('speed')
+                  }
+                  className={`flex h-10 items-center gap-1.5 rounded-xl border px-4 text-sm font-semibold transition-colors ${
+                    sessionActive && practiceMode === 'speed'
+                      ? 'border-red-500 bg-red-600 text-white hover:bg-red-500'
+                      : 'border-[var(--border)] bg-[var(--sunken)] text-[var(--text)] hover:bg-[var(--track)]'
+                  }`}
+                >
+                  {sessionActive && practiceMode === 'speed' ? (
+                    <Square className="size-3.5 fill-current" aria-hidden />
+                  ) : (
+                    <Timer className="size-4" aria-hidden />
+                  )}
+                  <span>{sessionActive && practiceMode === 'speed' ? '停止稳拍' : '稳拍验收'}</span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={resetSession}
+              title="重置 (R)"
+              aria-label="重置"
+              className="flex size-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--panel)] text-[var(--muted)] hover:bg-[var(--sunken)] hover:text-[var(--text)]"
+            >
+              <RotateCcw className="size-4" aria-hidden />
+            </button>
+          </div>
+
+          {/* Right: Speed Presets + Shortcut Hint */}
+          <div className="flex items-center gap-3">
+            {lesson.kind !== 'chord_check' && lesson.kind !== 'chord_switch' && (
+              <div className="flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--sunken)]/70 p-1 text-xs">
+                {speedPresets.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => handleBpmChange(p.bpm)}
+                    className={`hidden rounded-lg px-2 py-1 sm:inline-block ${
+                      Math.abs(bpm - p.bpm) <= 1
+                        ? 'bg-[var(--panel)] font-semibold text-[rgb(var(--acc))] shadow-xs'
+                        : 'text-[var(--muted)] hover:text-[var(--text)]'
                     }`}
                   >
                     {p.label}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => handleBpmChange(bpm - 5)}
+                  className="rounded-lg px-1.5 py-1 text-[var(--muted)] hover:bg-[var(--panel)]"
+                  aria-label="降 5 BPM"
+                >
+                  −
+                </button>
+                <span className="min-w-14 text-center font-semibold tabular-nums">{bpm} BPM</span>
+                <button
+                  type="button"
+                  onClick={() => handleBpmChange(bpm + 5)}
+                  className="rounded-lg px-1.5 py-1 text-[var(--muted)] hover:bg-[var(--panel)]"
+                  aria-label="升 5 BPM"
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMetronomeOn((v) => !v)}
+                  title={metronomeOn ? '关闭节拍音 (M)' : '开启节拍音 (M)'}
+                  className="rounded-lg px-1.5 py-1 text-[var(--faint)] hover:bg-[var(--panel)] hover:text-[var(--text)]"
+                >
+                  {metronomeOn ? <Volume2 className="size-3.5" aria-hidden /> : <VolumeX className="size-3.5" aria-hidden />}
+                </button>
               </div>
             )}
-          </section>
-          )}
 
-          <section className={`${panel} flex min-h-0 flex-1 flex-col`}>
-            <div className="mb-2 flex flex-col gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-              <p
-                className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${
-                  feedback?.kind === 'correct' || !feedback
-                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
-                    : 'bg-red-500/10 text-red-500'
-                }`}
-              >
-                <span className={`size-1.5 rounded-full ${feedback && feedback.kind !== 'correct' ? 'bg-red-500' : 'bg-emerald-500'}`} />
-                {feedback?.kind === 'correct'
-                  ? `正确 · ${noteName(feedback.expectedMidi)}${feedback.cents !== undefined ? ` ${feedback.cents > 0 ? '+' : ''}${feedback.cents} 音分` : ''}${feedback.timingMs !== null && feedback.timingMs !== undefined ? ` · 节奏偏差 ${feedback.timingMs > 0 ? '+' : ''}${feedback.timingMs}ms` : ''}`
-                  : feedback?.kind === 'wrong'
-                    ? `弹的是 ${feedback.detectedMidi !== undefined ? noteName(feedback.detectedMidi) : '?'}，要 ${noteName(feedback.expectedMidi)}，再试一次`
-                    : feedback?.kind === 'unclear'
-                      ? '音高不清晰：可能没按实或闷弦了'
-                      : currentNote
-                        ? liveRunning
-                          ? `正在弹奏：${noteName(currentNote.midi)}`
-                          : '点「开启声卡监听」后照着弹，系统实时判定'
-                        : '本轮已弹完，太棒了'}
-              </p>
-              {roundStats && (roundStats.correct + roundStats.wrong + roundStats.unclear) > 0 && (
-                <span className="rounded-full border border-[var(--border)] px-2.5 py-1 text-xs whitespace-nowrap text-[var(--faint)]  ">
-                  正确率 {Math.round((roundStats.correct / Math.max(1, roundStats.correct + roundStats.wrong + roundStats.unclear)) * 100)}%
-                  {roundStats.avgAbsTimingMs !== null ? ` · 平均节奏偏差 ±${roundStats.avgAbsTimingMs}ms` : ''}
-                  {roundStats.bassAvg !== null && roundStats.trebleAvg !== null && roundStats.trebleAvg > 0
-                    ? ` · 低音/高音音量 ${(roundStats.bassAvg / roundStats.trebleAvg).toFixed(2)}`
-                    : ''}
-                </span>
-              )}
-              {showRightFinger && currentNote?.finger && (
-                <span className="rounded-full border border-[rgb(var(--acc)/0.5)] bg-[rgb(var(--acc)/0.15)] px-2.5 py-1 text-sm font-semibold text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]">
-                  右手 {currentNote.finger}
-                </span>
-              )}
-              {showLeftFinger && currentNote && leftFingerFor(currentNote, notes) !== null && (
-                <span className="rounded-full border border-[var(--border2)] px-2.5 py-1 text-sm font-semibold text-[var(--muted)]  ">
-                  左手 {leftFingerFor(currentNote, notes)}
-                </span>
-              )}
-              <p className="ml-auto rounded-full border border-[var(--border)] px-2.5 py-1 text-xs whitespace-nowrap text-[var(--faint)]  ">
-                下一音：
-                {currentNote ? (
-                  <span className="text-emerald-500">{noteName(currentNote.midi)}</span>
-                ) : (
-                  '已弹完'
-                )}
-              </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-              {lesson.scale && (
-              <span className="flex items-center gap-1 text-xs text-[var(--faint)]">
-                音阶把位：
-                {scalePositions.map((pos) => (
-                  <button
-                    key={pos.id}
-                    type="button"
-                    onClick={() => goScalePosition(pos.patterns)}
-                    className={`rounded-md border px-2 py-1 transition-colors ${
-                      activePositionId === pos.id
-                        ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.1)] font-medium text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]'
-                        : 'border-[var(--border)] hover:bg-[var(--sunken)]  dark:hover:bg-[var(--sunken)]'
-                    }`}
-                  >
-                    {pos.label}
-                  </button>
-                ))}
-              </span>
-              )}
-              <span className="flex flex-wrap items-center gap-1 text-xs text-[var(--faint)]">
-                标注：
-                {(
-                  [
-                    ['note', '音名'],
-                    ['fret', '品位'],
-                    ['none', '无'],
-                  ] as Array<[LabelMode, string]>
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={labelMode === value}
-                    onClick={() => setLabelMode(value)}
-                    className={`rounded-md border px-2 py-1 transition-colors ${
-                      labelMode === value
-                        ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.1)] font-medium text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]'
-                        : 'border-[var(--border)] hover:bg-[var(--sunken)]  dark:hover:bg-[var(--sunken)]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  aria-pressed={showRightFinger}
-                  onClick={() => setShowRightFinger((v) => !v)}
-                  className={`rounded-md border px-2 py-1 transition-colors ${
-                    showRightFinger
-                      ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.1)] font-medium text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]'
-                      : 'border-[var(--border)] text-[var(--ghost)] hover:bg-[var(--sunken)]  dark:text-[var(--ghost)] dark:hover:bg-[var(--sunken)]'
-                  }`}
-                >
-                  右手指 p/i/m/a
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={showLeftFinger}
-                  onClick={() => setShowLeftFinger((v) => !v)}
-                  className={`rounded-md border px-2 py-1 transition-colors ${
-                    showLeftFinger
-                      ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.1)] font-medium text-[rgb(var(--acc))] dark:text-[rgb(var(--acc))]'
-                      : 'border-[var(--border)] text-[var(--ghost)] hover:bg-[var(--sunken)]  dark:text-[var(--ghost)] dark:hover:bg-[var(--sunken)]'
-                  }`}
-                >
-                  左手指 1–4
-                </button>
-              </span>
-              </div>
-            </div>
-            <div className="min-h-[300px] flex-1">
-            <Fretboard
-              notes={notes}
-              labelMode={practiceMode === 'sight' ? 'none' : labelMode}
-              showRightFinger={showRightFinger}
-              showLeftFinger={showLeftFinger}
-              targetIdx={currentIdx}
-              doneCount={currentIdx}
-              highlightIdx={
-                demoIdx !== null
-                  ? (() => {
-                      const at = orderedNotes[demoIdx]
-                      return at
-                        ? notes.findIndex(
-                            (n) => n.midi === at.midi && n.stringIdx === at.stringIdx,
-                          )
-                        : null
-                    })()
-                  : null
-              }
-            />
-            </div>
-            <p className="text-center text-sm text-[var(--faint)]">
-              {currentNote?.finger === 'p'
-                ? '拇指 p：低音稳住落在强拍，音量略突出'
-                : currentNote?.accent
-                  ? '重音：把这根旋律弦弹亮一点'
-                  : '手指弹完停回定置位置，靠第一个关节发力'}
-            </p>
-          </section>
+            <span className="hidden text-[11px] text-[var(--faint)] xl:inline">
+              Space 开始/停 · L 循环 · D 示范 · R 重置 · C 目录
+            </span>
           </div>
         </div>
+      </footer>
 
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto pr-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <section className={panel}>
-            <h2 className="font-semibold">练习要点与提示 (Practice Tips)</h2>
-            {lesson.tips ? (
-              <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-[var(--muted)]">
-                {lesson.tips.map((tip) => (
-                  <li key={tip}>{tip}</li>
-                ))}
-              </ul>
+      {/* 4. Slide-over Course Roadmap Drawer */}
+      <CourseDrawer
+        open={courseDrawerOpen}
+        onClose={() => setCourseDrawerOpen(false)}
+        selectedLessonId={selectedLessonId}
+        completedLessons={completedLessons}
+        bpmByLesson={bpmByLesson}
+        switchBestMap={switchBestMap}
+        onSelectLesson={selectLesson}
+      />
+
+      {/* 5. Centered Post-Run Result Overlay */}
+      {(report || simpleSummary) && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-4">
+          <button
+            type="button"
+            aria-label="关闭弹窗"
+            onClick={() => {
+              setReport(null)
+              setSimpleSummary(null)
+            }}
+            className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+          />
+          <div className="relative z-10 max-h-[88vh] w-full max-w-3xl overflow-y-auto p-1">
+            {report && lesson.evalKind ? (
+              <EvalReportPanel
+                report={report}
+                history={filteredHistory}
+                onRetry={() => void startSession(practiceMode === 'speed' ? 'speed' : 'follow')}
+                onAdjustBpm={(delta) => handleBpmChange(bpm + delta)}
+                onLoopBar={(bar) => {
+                  setLoopBarIdx(bar)
+                  setAutoLoop(true)
+                  resetSession()
+                }}
+                onNextLesson={goToNextLesson}
+                onClose={() => setReport(null)}
+              />
             ) : (
-              <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-[var(--muted)]">
-                <li>
-                  <span className="font-medium text-[var(--text)] dark:text-white">动作要领：</span>
-                  拇指抵在琴颈后中部，手指垂直按弦
-                </li>
-                <li>
-                  <span className="font-medium text-[var(--text)] dark:text-white">拨弦技巧：</span>
-                  食指、中指交替（i–m），弹完停回弦上方待命
-                </li>
-                <li>
-                  <span className="font-medium text-[var(--text)] dark:text-white">练习挑战：</span>
-                  保持节奏连贯，误音率低于 5%
-                </li>
-              </ol>
+              simpleSummary && (
+                <RunSummaryCard
+                  summary={simpleSummary}
+                  onRetry={() => void startSession(practiceMode === 'speed' ? 'speed' : 'follow')}
+                  onLoopBar={(bar) => {
+                    setLoopBarIdx(bar)
+                    setAutoLoop(true)
+                    resetSession()
+                  }}
+                  onNextLesson={goToNextLesson}
+                  onClose={() => setSimpleSummary(null)}
+                />
+              )
             )}
-            <div className="mt-4 space-y-1.5 border-t border-[var(--border)] pt-3 text-sm text-[var(--faint)]  ">
-              <p>
-                <span className="font-medium text-[var(--text)] dark:text-white">过关标准：</span>
-                {lesson.pass}
-                {bpmByLesson[lesson.id] !== undefined && `（最佳 ${bpmByLesson[lesson.id]} BPM）`}
-              </p>
-              {nextLesson ? (
-                <p>
-                  下一课：
-                  <button
-                    type="button"
-                    disabled={!isUnlocked(nextLesson)}
-                    onClick={() => selectLesson(nextLesson)}
-                    className="font-medium text-[rgb(var(--acc))] underline-offset-2 hover:underline disabled:cursor-not-allowed disabled:text-[var(--ghost)] disabled:no-underline dark:text-[rgb(var(--acc))]"
-                  >
-                    {nextLesson.title} →
-                  </button>
-                  {!isUnlocked(nextLesson) && '（过关后解锁）'}
-                </p>
-              ) : (
-                !lesson.elective &&
-                !lesson.warmup && <p>已学完当前主线课程，Stage 4「双层与小品」即将推出。</p>
-              )}
-            </div>
-          </section>
-
-          <section className={panel}>
-            <TabStaff notes={orderedNotes} playheadIdx={Math.min(currentIdx, orderedNotes.length - 1)} />
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--border)] pt-3 text-sm text-[var(--faint)]  ">
-              <span>
-                速度练习：<span className="text-[var(--text)] dark:text-[var(--text)]">{bpm} BPM</span>（本课目标：{lesson.targetBpm} BPM，过关自动 +5）
-              </span>
-              <button
-                type="button"
-                onClick={() => setLoop((v) => !v)}
-                className="ml-auto flex items-center gap-1.5"
-                aria-pressed={loop}
-              >
-                <Repeat className="size-4" aria-hidden />
-                循环
-                <span
-                  className={`relative h-5 w-9 rounded-full transition-colors ${loop ? 'bg-[rgb(var(--acc))]' : 'bg-[var(--track)] '}`}
-                >
-                  <span
-                    className={`absolute top-0.5 size-4 rounded-full bg-[var(--panel)] transition-all ${loop ? 'left-4.5' : 'left-0.5'}`}
-                  />
-                </span>
-              </button>
-              <span className="flex items-center gap-1.5">
-                <AudioLines className="size-4" aria-hidden />
-                音频指库
-              </span>
-              <span>
-                难度评分：
-                <span className="ml-1 rounded-md bg-[var(--track)] px-1.5 py-0.5 text-[11px] text-[var(--muted)]  ">
-                  入门 · Lvl 2
-                </span>
-              </span>
-            </div>
-          </section>
+          </div>
         </div>
-      </main>
-    </>
+      )}
+    </div>
   )
 }

@@ -73,6 +73,17 @@ export function adaptiveWindowSize(sampleRate: number, frequency: number): numbe
   return size
 }
 
+/**
+ * Lower-latency window targeting ~4.5 periods for clean DI pickup signals,
+ * clamped to 1024..4096 (~21ms on high strings, ~55-85ms on low E2).
+ */
+export function fastWindowSize(sampleRate: number, frequency: number): number {
+  const target = (sampleRate / Math.max(frequency, 1)) * 4.5
+  let size = 1024
+  while (size < target && size < 4096) size *= 2
+  return size
+}
+
 export interface ToneAnalysis extends Omit<PitchResult, 'clarity'> {
   /** frames that voted for the winning note */
   acceptedFrames: number

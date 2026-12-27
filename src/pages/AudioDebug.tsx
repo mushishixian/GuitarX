@@ -8,8 +8,6 @@ import {
   type GuitarInputHandle,
 } from '@/audio/input'
 import { detectPitch, type PitchResult } from '@/audio/pitch'
-import ThemeToggle from '@/components/ThemeToggle'
-import AccentPicker from '@/components/AccentPicker'
 
 const OPEN_STRINGS = [
   { midi: 40, label: '6弦 E2' },
@@ -341,8 +339,6 @@ export default function AudioDebugPage() {
             <Cable className="size-4" aria-hidden />
             {running ? '采集中' : '未启动'}
           </span>
-          <AccentPicker />
-          <ThemeToggle />
         </span>
       </header>
 
