@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 
 import {
+  formatMissingDefaultMicError,
   listAudioInputs,
   listAudioOutputs,
   startGuitarInput,
@@ -54,7 +55,13 @@ import {
   type PracticeNote,
   type SpiderPatternId,
 } from '@/beginner/lessons'
-import { loadAudioPrefs, saveAudioPref } from '@/beginner/storage'
+import {
+  clearDefaultInputDevice,
+  loadAudioPrefs,
+  saveAudioPref,
+  saveDefaultInputDevice,
+} from '@/beginner/storage'
+import AppSelect from '@/components/AppSelect'
 import SpiderGuidePanel from '@/spider/SpiderGuidePanel'
 import SpiderReportPanel from '@/spider/SpiderReportPanel'
 import {
@@ -66,6 +73,12 @@ import {
   type StringScopeId,
   type WeakAreaRecommendation,
 } from '@/spider/diagnostics'
+import {
+  classifyFreeNoiseFlag,
+  evaluateFreeSpiderCrawl,
+  inferFretPosition,
+  type FreeCrawlEvent,
+} from '@/spider/freeCrawl'
 import {
   appendSpiderRun,
   clearSpiderHistory,
@@ -92,6 +105,81 @@ interface InlineFeedback {
   text: string
 }
 
+const FREE_FLAG_LABEL: Record<FreeCrawlEvent['flag'], string> = {
+  clean: '干净',
+  buzz: '打品',
+  bleed: '串弦',
+  muted: '闷音',
+}
+
+/** Cents tag like +4c / -14c 偏低 / +18c 偏高 (direction shown beyond ±10c). */
+function formatCentsTag(cents: number): string {
+  const signed = cents > 0 ? `+${cents}` : `${cents}`
+  if (Math.abs(cents) > 10) return `${signed}c ${cents > 0 ? '偏高' : '偏低'}`
+  return `${signed}c`
+}
+
+function freeEventText(ev: FreeCrawlEvent): string {
+  const flagLabel = FREE_FLAG_LABEL[ev.flag]
+  const centsTag =
+    ev.cents !== null && Number.isFinite(ev.cents) ? ` · ${formatCentsTag(ev.cents)}` : ''
+  if (ev.stringIdx !== null && ev.fret !== null) {
+    const pos = `${6 - ev.stringIdx}弦${ev.fret}品`
+    const name = ev.midi !== null ? ` ${midiToNoteName(ev.midi)}` : ''
+    return ev.flag === 'clean'
+      ? `自由爬 · ${pos}${name}${centsTag} · ${flagLabel}`
+      : `⚠ ${pos}${name}${centsTag} · ${flagLabel}`
+  }
+  if (ev.midi !== null) {
+    return ev.flag === 'clean'
+      ? `自由爬 · ${midiToNoteName(ev.midi)}${centsTag} · ${flagLabel}`
+      : `⚠ ${midiToNoteName(ev.midi)}${centsTag} · ${flagLabel}`
+  }
+  return `⚠ 闷音`
+}
+
+function estimateFreeBpm(events: readonly FreeCrawlEvent[]): number | null {
+  const iois: number[] = []
+  for (let i = 1; i < events.length; i++) {
+    const diffMs = Math.round((events[i].onsetTimeSec - events[i - 1].onsetTimeSec) * 1000)
+    if (diffMs > 40 && diffMs < 10000) iois.push(diffMs)
+  }
+  if (!iois.length) return null
+  const sorted = [...iois].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  const medianMs = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
+  return medianMs > 0 ? Math.round(60000 / medianMs) : null
+}
+
+function freeLiveSnapshot(events: readonly FreeCrawlEvent[]) {
+  const last = events.length ? events[events.length - 1] : null
+  let lastCents: number | null = null
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].cents !== null && Number.isFinite(events[i].cents as number)) {
+      lastCents = events[i].cents
+      break
+    }
+  }
+  return {
+    count: events.length,
+    noiseCount: events.filter((e) => e.flag !== 'clean').length,
+    bpm: estimateFreeBpm(events),
+    lastText: last ? freeEventText(last) : null,
+    lastCents,
+  }
+}
+
+function upsertFreeMarker(markers: DetectedMarker[], ev: FreeCrawlEvent): DetectedMarker[] {
+  if (ev.stringIdx === null || ev.fret === null) return markers
+  const state: DetectedMarker['state'] = ev.flag === 'clean' ? 'correct' : ev.flag === 'muted' ? 'wrong' : 'free'
+  const rank = (s: DetectedMarker['state']) => (s === 'wrong' ? 2 : s === 'free' ? 1 : 0)
+  const existing = markers.find((m) => m.stringIdx === ev.stringIdx && m.fret === ev.fret)
+  if (existing && rank(existing.state) >= rank(state)) return markers
+  const label = ev.midi !== null ? midiToNoteName(ev.midi) : '闷'
+  const rest = markers.filter((m) => !(m.stringIdx === ev.stringIdx && m.fret === ev.fret))
+  return [...rest, { stringIdx: ev.stringIdx, fret: ev.fret, label, state }]
+}
+
 export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: () => void }) {
   const initialAudioPrefs = useMemo(() => loadAudioPrefs(), [])
   const initialSpiderPrefs = useMemo(() => loadSpiderPrefs(), [])
@@ -112,7 +200,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   const [dailyGoal] = useState<number>(initialSpiderPrefs.dailyGoal)
 
   // Practice state
-  const [practiceMode, setPracticeMode] = useState<'follow' | 'speed'>('follow')
+  const [practiceMode, setPracticeMode] = useState<'follow' | 'speed' | 'free'>('follow')
   const [labelMode, setLabelMode] = useState<LabelMode>('fret')
   const [showLeftFinger, setShowLeftFinger] = useState(true)
   const [showRightFinger, setShowRightFinger] = useState(true)
@@ -128,6 +216,14 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   const [errorIdxs, setErrorIdxs] = useState<Set<number>>(new Set())
   const [buzzIdxs, setBuzzIdxs] = useState<Set<number>>(new Set())
   const [liveNoiseCount, setLiveNoiseCount] = useState(0)
+  const [freeLive, setFreeLive] = useState<{
+    count: number
+    noiseCount: number
+    bpm: number | null
+    lastText: string | null
+    lastCents: number | null
+  }>({ count: 0, noiseCount: 0, bpm: null, lastText: null, lastCents: null })
+  const [freeMarkers, setFreeMarkers] = useState<DetectedMarker[]>([])
   const [demoIdxs, setDemoIdxs] = useState<number[]>([])
   const [demoPlaying, setDemoPlaying] = useState(false)
   const [feedback, setFeedback] = useState<InlineFeedback | null>(null)
@@ -138,7 +234,13 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   // Audio device & calibration state
   const [audioDevices, setAudioDevices] = useState<AudioInputDevice[]>([])
   const [outputDevices, setOutputDevices] = useState<AudioOutputDevice[]>([])
-  const [deviceId, setDeviceId] = useState(initialAudioPrefs.deviceId)
+  const [deviceId, setDeviceId] = useState(
+    initialAudioPrefs.defaultDeviceId || initialAudioPrefs.deviceId,
+  )
+  const [defaultDeviceId, setDefaultDeviceId] = useState(initialAudioPrefs.defaultDeviceId)
+  const [defaultDeviceLabel, setDefaultDeviceLabel] = useState(
+    initialAudioPrefs.defaultDeviceLabel,
+  )
   const [outputDeviceId, setOutputDeviceId] = useState(initialAudioPrefs.outputDeviceId)
   const supportsOutputSelect = useMemo(() => supportsOutputDeviceSelection(), [])
   const [channelMode, setChannelMode] = useState<InputChannelMode>(initialAudioPrefs.channelMode)
@@ -264,6 +366,9 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   const noteIdToIdxRef = useRef<Map<number, number>>(new Map())
   const errorIdxsRef = useRef<Set<number>>(new Set())
   const buzzIdxsRef = useRef<Set<number>>(new Set())
+  const freeEventsRef = useRef<FreeCrawlEvent[]>([])
+  const freeNoteIdToIdxRef = useRef<Map<number, number>>(new Map())
+  const lastFreePosRef = useRef<{ stringIdx: number; fret: number } | null>(null)
   const gridStartSecRef = useRef<number | null>(null)
   const finishTimerRef = useRef<number | null>(null)
   const playheadRafRef = useRef(0)
@@ -302,7 +407,12 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
 
   useEffect(() => {
     const cur = activeNotes[cursorIdx]
-    trackerRef.current?.setExpectedMidi(cur ? cur.midi : null)
+    // Free crawl must never bias pitch detection toward a preset note.
+    if (modeRef.current === 'free' && sessionActiveRef.current) {
+      trackerRef.current?.setExpectedMidi(null)
+    } else {
+      trackerRef.current?.setExpectedMidi(cur ? cur.midi : null)
+    }
   }, [activeNotes, cursorIdx])
 
   const clearTimers = useCallback(() => {
@@ -405,9 +515,51 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     osc.stop(atCtxTime + 0.045)
   }, [])
 
-  const startSessionRef = useRef<(modeOverride?: 'follow' | 'speed') => Promise<void>>(async () => {})
+  const startSessionRef = useRef<(modeOverride?: 'follow' | 'speed' | 'free') => Promise<void>>(async () => {})
+
+  const finishFreeCrawl = useCallback(() => {
+    clearTimers()
+    const nowCtx = handleRef.current?.context.currentTime ?? 0
+    trackerRef.current?.flush(nowCtx)
+    commitLastTake()
+    sessionActiveRef.current = false
+    setSessionActive(false)
+    setCountInLeft(0)
+    setPlayheadBeat(null)
+    // Leaving free crawl: restore the follow-mode expected-note bias.
+    const first = notesRef.current[0]
+    trackerRef.current?.setExpectedMidi(first ? first.midi : null)
+
+    const events = [...freeEventsRef.current]
+    freeEventsRef.current = []
+    freeNoteIdToIdxRef.current.clear()
+    lastFreePosRef.current = null
+    setFreeMarkers([])
+    setFreeLive({ count: 0, noiseCount: 0, bpm: null, lastText: null, lastCents: null })
+
+    if (events.length === 0) {
+      setFeedback({ kind: 'warn', text: '自由爬还没有检测到有效音，拨响任意弦品后再结束' })
+      return
+    }
+
+    const res = evaluateFreeSpiderCrawl(events, { targetBpm: bpmRef.current })
+    setLatestReport(res)
+    const runRec = reportToRunRecord(res, configRef.current)
+    setHistory(appendSpiderRun(runRec))
+    setModalOpen(true)
+    const sm = res.metrics.kind === 'spider' ? res.metrics : null
+    const noiseCount = (sm?.buzzCount ?? 0) + (sm?.bleedCount ?? 0) + res.mutedNotes
+    setFeedback({
+      kind: noiseCount > 0 ? 'warn' : res.overallScore >= 75 ? 'ok' : 'info',
+      text: `自由爬诊断完成：${res.grade}级 ${res.overallScore}分 · 实测 ${res.actualBpm ?? '--'} BPM · ${noiseCount > 0 ? `发现 ${noiseCount} 处杂音/闷音` : '干净无杂音'}`,
+    })
+  }, [clearTimers, commitLastTake])
 
   const finalizeSession = useCallback(() => {
+    if (modeRef.current === 'free') {
+      finishFreeCrawl()
+      return
+    }
     clearTimers()
     commitLastTake()
     const nowCtx = handleRef.current?.context.currentTime ?? 0
@@ -420,7 +572,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     const curNotes = notesRef.current
     const attempts = attemptsRef.current
     const curBpm = bpmRef.current
-    const mode = modeRef.current
+    const mode: 'follow' | 'speed' = modeRef.current === 'speed' ? 'speed' : 'follow'
     const isLooping = autoLoopRef.current
     const cfg = configRef.current
 
@@ -456,7 +608,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
         text: `评估完成：${res.grade}级 ${res.overallScore}分 · ${noiseCount > 0 ? `发现 ${noiseCount} 处杂音` : '干净无杂音'}`,
       })
     }
-  }, [clearTimers, commitLastTake])
+  }, [clearTimers, commitLastTake, finishFreeCrawl])
 
   const handleNoteOnset = useCallback(
     (ev: TrackedNoteOnset) => {
@@ -493,11 +645,51 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       }
 
       if (!sessionActiveRef.current) return
-      const curNotes = notesRef.current
-      if (curNotes.length === 0) return
 
       const effectiveOnsetSec = ev.onsetTimeSec - latencyMsRef.current / 1000
       const curMode = modeRef.current
+
+      if (curMode === 'free') {
+        const inferred = inferFretPosition(ev.midi, lastFreePosRef.current)
+        const provisional: FreeCrawlEvent = {
+          id: ev.id,
+          onsetTimeSec: effectiveOnsetSec,
+          midi: ev.midi,
+          frequency: ev.frequency,
+          cents: ev.cents,
+          clarity: ev.clarity,
+          peakDb: ev.peakDb,
+          sustainMs: 0,
+          buzzRatio: 0,
+          bleedRatio: 0,
+          bleedMidi: null,
+          minBodyClarity: 1,
+          octaveFolded: ev.octaveFolded,
+          stringIdx: inferred?.stringIdx ?? null,
+          fret: inferred?.fret ?? null,
+          ambiguous: inferred?.ambiguous ?? false,
+          flag: 'clean',
+          harmonicRatio: ev.harmonicRatio ?? null,
+          positionInferred: true,
+        }
+        provisional.flag = classifyFreeNoiseFlag(provisional)
+        const freeIdx = freeEventsRef.current.length
+        freeEventsRef.current.push(provisional)
+        freeNoteIdToIdxRef.current.set(ev.id, freeIdx)
+        if (inferred) {
+          lastFreePosRef.current = { stringIdx: inferred.stringIdx, fret: inferred.fret }
+        }
+        setFreeMarkers((prev) => upsertFreeMarker(prev, provisional))
+        setFreeLive(freeLiveSnapshot(freeEventsRef.current))
+        setFeedback({
+          kind: provisional.flag === 'clean' ? 'ok' : provisional.flag === 'muted' ? 'bad' : 'warn',
+          text: freeEventText(provisional),
+        })
+        return
+      }
+
+      const curNotes = notesRef.current
+      if (curNotes.length === 0) return
       let targetIdx = cursorRef.current
 
       if (curMode === 'speed' && gridStartSecRef.current !== null) {
@@ -604,6 +796,32 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   )
 
   const handleNoteFinalize = useCallback((ev: TrackedNoteFinalize) => {
+    const freeIdx = freeNoteIdToIdxRef.current.get(ev.id)
+    if (freeIdx !== undefined) {
+      const existing = freeEventsRef.current[freeIdx]
+      if (existing) {
+        existing.sustainMs = ev.sustainMs
+        existing.peakDb = Math.max(existing.peakDb, ev.peakDb)
+        existing.buzzRatio = ev.buzzRatio
+        existing.bleedRatio = ev.bleedRatio
+        existing.bleedMidi = ev.bleedMidi
+        existing.minBodyClarity = ev.minBodyClarity
+        if (ev.harmonicRatio !== null && ev.harmonicRatio !== undefined) {
+          existing.harmonicRatio = ev.harmonicRatio
+        }
+        existing.flag = classifyFreeNoiseFlag(existing)
+        setFreeMarkers((prev) => upsertFreeMarker(prev, existing))
+        setFreeLive(freeLiveSnapshot(freeEventsRef.current))
+        if (existing.flag !== 'clean' && sessionActiveRef.current) {
+          setFeedback({
+            kind: existing.flag === 'muted' ? 'bad' : 'warn',
+            text: freeEventText(existing),
+          })
+        }
+      }
+      freeNoteIdToIdxRef.current.delete(ev.id)
+      return
+    }
     const idx = noteIdToIdxRef.current.get(ev.id)
     if (idx === undefined) return
     const existing = attemptsRef.current.get(idx)
@@ -662,7 +880,9 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     async (deviceOverride?: string) => {
       if (handleRef.current || listenStartingRef.current) return
       const gen = listenGenRef.current
-      const targetDev = deviceOverride ?? deviceId
+      const targetDev =
+        deviceOverride !== undefined ? deviceOverride : deviceId || defaultDeviceId
+      const isPinnedDefault = Boolean(defaultDeviceId && targetDev === defaultDeviceId)
       listenStartingRef.current = true
       setListenStarting(true)
       setLiveError(null)
@@ -687,6 +907,15 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
             e instanceof DOMException &&
             (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')
           if (!gone) throw e
+          if (isPinnedDefault) {
+            if (gen !== listenGenRef.current) return
+            listenStartingRef.current = false
+            if (aliveRef.current) {
+              setListenStarting(false)
+              setLiveError(formatMissingDefaultMicError(defaultDeviceLabel))
+            }
+            return
+          }
           setDeviceId('')
           saveAudioPref('device', '')
           handle = await startGuitarInput(undefined, {
@@ -729,6 +958,11 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
         setDeviceId(actualId)
         saveAudioPref('device', actualId)
       }
+      const trackLabel = handle.stream.getAudioTracks()[0]?.label
+      if (targetDev && targetDev === defaultDeviceId && trackLabel && trackLabel !== defaultDeviceLabel) {
+        setDefaultDeviceLabel(trackLabel)
+        saveDefaultInputDevice(defaultDeviceId, trackLabel)
+      }
       void listAudioInputs()
         .then((list) => {
           if (aliveRef.current) setAudioDevices(list)
@@ -762,7 +996,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
         onFinalize: handleNoteFinalize,
       })
       const curNote = notesRef.current[cursorRef.current]
-      tracker.setExpectedMidi(curNote ? curNote.midi : null)
+      tracker.setExpectedMidi(modeRef.current === 'free' ? null : curNote ? curNote.midi : null)
       trackerRef.current = tracker
 
       unsubscribeFramesRef.current = handle.subscribeFrames((pkt) => {
@@ -787,7 +1021,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
         setCtxSuspended(handle.context.state === 'suspended')
       })
     },
-    [channelMode, deviceId, gain, handleNoteFinalize, handleNoteOnset, monitorTone, monitorVolume, noiseFloor, outputDeviceId],
+    [channelMode, defaultDeviceId, defaultDeviceLabel, deviceId, gain, handleNoteFinalize, handleNoteOnset, monitorTone, monitorVolume, noiseFloor, outputDeviceId],
   )
 
   const handleToggleMonitor = useCallback(() => {
@@ -852,6 +1086,11 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     setCursorIdx(0)
     attemptsRef.current.clear()
     noteIdToIdxRef.current.clear()
+    freeEventsRef.current = []
+    freeNoteIdToIdxRef.current.clear()
+    lastFreePosRef.current = null
+    setFreeMarkers([])
+    setFreeLive({ count: 0, noiseCount: 0, bpm: null, lastText: null, lastCents: null })
     errorIdxsRef.current.clear()
     setErrorIdxs(new Set())
     buzzIdxsRef.current.clear()
@@ -867,17 +1106,27 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   }, [clearTimers, commitLastTake, stopDemo, stopTakeReplay])
 
   const startSession = useCallback(
-    async (modeOverride?: 'follow' | 'speed') => {
+    async (modeOverride?: 'follow' | 'speed' | 'free') => {
       const mode = modeOverride ?? modeRef.current
       setPracticeMode(mode)
       modeRef.current = mode
       setActiveTab('practice')
+      // resetSession also stops demo playback and take replay.
       resetSession()
       takeChunksRef.current = []
       takeSampleCountRef.current = 0
 
       if (!handleRef.current) {
         await startListen()
+      }
+      if (mode === 'free' && !handleRef.current) {
+        // startListen already surfaced the failure via liveError (red bar in
+        // AudioControlBar, incl. the pinned-default-mic case): abort rather
+        // than start a deaf free-crawl session, and restore follow bias.
+        const firstAbort = notesRef.current[0]
+        trackerRef.current?.setExpectedMidi(firstAbort ? firstAbort.midi : null)
+        setFeedback({ kind: 'bad', text: '声卡监听启动失败，自由爬已中断：请处理顶部红条提示后重试' })
+        return
       }
       if (handleRef.current?.context.state === 'suspended') {
         await handleRef.current.context.resume().catch(() => undefined)
@@ -886,7 +1135,14 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       sessionActiveRef.current = true
       setSessionActive(true)
 
-      if (mode === 'speed') {
+      if (mode === 'free') {
+        // No metronome lock, no target note: listen objectively to real pitch.
+        trackerRef.current?.setExpectedMidi(null)
+        setFeedback({
+          kind: 'info',
+          text: '自由爬：随意在任意把位爬格子，系统实时推断实际弹出的弦品，弹完点「结束并诊断」',
+        })
+      } else if (mode === 'speed') {
         const curBpm = bpmRef.current
         const secPerBeat = 60 / Math.max(30, curBpm)
         const bpb = 4
@@ -1038,7 +1294,11 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       const inInput =
-        target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT'
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        !!target?.closest?.('[data-app-select-menu="true"], [data-app-select-trigger="true"]')
+      if (inInput && target?.closest?.('[data-app-select-menu="true"], [data-app-select-trigger="true"]')) return
       if (e.key === 'Escape') {
         if (modalOpen) setModalOpen(false)
         else if (aiDrawerOpen) setAiDrawerOpen(false)
@@ -1049,7 +1309,8 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       if (e.code === 'Space') {
         e.preventDefault()
         if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur()
-        if (sessionActiveRef.current) resetSession()
+        if (sessionActiveRef.current && modeRef.current === 'free') finishFreeCrawl()
+        else if (sessionActiveRef.current) resetSession()
         else void startSession('follow')
       } else if (e.key === 'l' || e.key === 'L') {
         setAutoLoop((v) => !v)
@@ -1067,7 +1328,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [aiDrawerOpen, handleToggleMonitor, modalOpen, playDemo, resetSession, startSession])
+  }, [aiDrawerOpen, finishFreeCrawl, handleToggleMonitor, modalOpen, playDemo, resetSession, startSession])
 
   const handleCalibrateNoise = () => {
     if (!liveRunning || calibrating) return
@@ -1130,8 +1391,22 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
 
   const currentNote = activeNotes[Math.min(cursorIdx, Math.max(0, activeNotes.length - 1))]
   const guideNote = demoIdxs.length > 0 ? activeNotes[demoIdxs[0]] : currentNote
+  const isFreeActive = practiceMode === 'free' && sessionActive
+  // Realtime cents capsule source: continuous live pitch first, else the last
+  // committed free-crawl note's cents.
+  const freeLiveCents =
+    isFreeActive && livePitch ? livePitch.cents : isFreeActive ? freeLive.lastCents : null
+  const freeCentsTone =
+    freeLiveCents !== null && Number.isFinite(freeLiveCents)
+      ? Math.abs(freeLiveCents) <= 10
+        ? 'ok'
+        : Math.abs(freeLiveCents) <= 25
+          ? 'warn'
+          : 'bad'
+      : null
 
   const detectedMarkers: DetectedMarker[] = useMemo(() => {
+    if (practiceMode === 'free' && sessionActive) return freeMarkers
     if (!livePitch) return []
     const pos = chooseDetectedPosition(
       livePitch.midi,
@@ -1151,12 +1426,13 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
         state: isMatch ? 'correct' : sessionActive ? 'wrong' : 'free',
       },
     ]
-  }, [currentNote, livePitch, sessionActive])
+  }, [currentNote, freeMarkers, livePitch, practiceMode, sessionActive])
 
   const maxFretNeeded = useMemo(() => {
-    const maxF = activeNotes.reduce((m, n) => Math.max(m, n.fret), 0)
-    return maxF <= 5 ? 7 : 12
-  }, [activeNotes])
+    const markerMax = freeMarkers.reduce((m, p) => Math.max(m, p.fret), 0)
+    const maxF = Math.max(activeNotes.reduce((m, n) => Math.max(m, n.fret), 0), isFreeActive ? markerMax : 0)
+    return maxF <= 5 && !isFreeActive ? 7 : 12
+  }, [activeNotes, freeMarkers, isFreeActive])
 
   const uniqueBars = useMemo(() => {
     const map = new Map<number, { stringIdx: number; minFret: number; maxFret: number }>()
@@ -1188,8 +1464,8 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* 1. Top Context Bar */}
-      <div className="shrink-0 border-b border-[var(--border)] bg-[var(--panel)]/65 px-4 py-2 lg:px-6">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+      <div className="shrink-0 border-b border-[var(--border)] bg-[var(--panel)]/65 px-4 py-1.5 lg:px-5">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-sm font-bold sm:text-base">每日爬格子</h1>
 
@@ -1303,7 +1579,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
             liveError={liveError}
             deviceLabel={deviceLabel}
             livePitch={livePitch}
-            expectedMidi={currentNote ? currentNote.midi : null}
+            expectedMidi={isFreeActive ? null : currentNote ? currentNote.midi : null}
             calibrating={calibrating}
             latencyCalibHits={latencyCalibHits}
             monitorEnabled={monitorEnabled}
@@ -1326,6 +1602,18 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
               saveAudioPref('device', v)
               stopListen()
               void startListen(v)
+            }}
+            defaultDeviceId={defaultDeviceId}
+            defaultDeviceLabel={defaultDeviceLabel}
+            onSetDefaultDevice={(id, label) => {
+              setDefaultDeviceId(id)
+              setDefaultDeviceLabel(label)
+              saveDefaultInputDevice(id, label)
+            }}
+            onClearDefaultDevice={() => {
+              setDefaultDeviceId('')
+              setDefaultDeviceLabel('')
+              clearDefaultInputDevice()
             }}
             onOutputDeviceChange={(sinkId) => {
               setOutputDeviceId(sinkId)
@@ -1362,343 +1650,389 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       </div>
 
       {/* 2. Main Body */}
-      <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3 lg:px-6">
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
         {activeTab === 'practice' ? (
-          <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-start gap-3">
-            <SpiderGuidePanel
-              patternDef={currentPatternDef}
-              startFret={startFret}
-              fullNeck={fullNeck}
-              subdivision={subdivision}
-              bpm={bpm}
-              expanded={guideExpanded}
-              onToggle={() => setGuideExpanded((v) => !v)}
-            />
-            {/* Compact Spider Config Strip */}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-[var(--border)] bg-[var(--panel)]/85 px-3 py-2 text-xs">
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[var(--faint)]">指序：</span>
-                {SPIDER_PATTERNS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    title={p.desc}
-                    onClick={() => {
-                      setPattern(p.id)
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            {/* Left/Center Desktop Practice Workbench (fits 1 viewport, zero outer scroll) */}
+            <div className="mx-auto flex min-h-0 w-full max-w-[1440px] flex-1 flex-col gap-2.5 overflow-hidden px-4 py-2.5 lg:px-5">
+              {/* Single-Row Desktop Config Toolbar */}
+              <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--panel)]/90 px-3 py-1.5 text-xs">
+                <label className="flex items-center gap-1.5">
+                  <span className="text-[var(--faint)]">指序</span>
+                  <AppSelect
+                    value={pattern}
+                    options={SPIDER_PATTERNS.map((p) => ({
+                      value: p.id,
+                      label: p.label,
+                      description: p.desc,
+                    }))}
+                    onChange={(v) => {
+                      setPattern(v as SpiderPatternId)
                       setLoopBarIdx(null)
                       resetSession()
                     }}
-                    className={`rounded-md border px-2 py-0.5 transition-colors ${
-                      pattern === p.id
-                        ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
-                        : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
-                    }`}
-                  >
-                    {p.shortLabel}
-                  </button>
-                ))}
-              </div>
+                    title={currentPatternDef.desc}
+                    size="sm"
+                  />
+                </label>
 
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[var(--faint)]">品位：</span>
-                {START_FRETS.map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => {
-                      setFullNeck(false)
-                      setStartFret(f)
-                      setLoopBarIdx(null)
-                      resetSession()
-                    }}
-                    className={`rounded-md border px-2 py-0.5 tabular-nums ${
-                      startFret === f && !fullNeck
-                        ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
-                        : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
-                    }`}
-                  >
-                    {f}品
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  title="覆盖 1–12 品全指板爬格子"
-                  onClick={() => {
-                    setFullNeck(true)
-                    setLoopBarIdx(null)
-                    resetSession()
-                  }}
-                  className={`rounded-md border px-2 py-0.5 tabular-nums ${
-                    fullNeck
-                      ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
-                      : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
-                  }`}
-                >
-                  全品 1–12
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[var(--faint)]">琴弦：</span>
-                {(['all', 'low', 'mid', 'high'] as const).map((sc) => (
-                  <button
-                    key={sc}
-                    type="button"
-                    onClick={() => {
-                      setStringScope(sc)
-                      setCustomStrings(undefined)
-                      setLoopBarIdx(null)
-                      resetSession()
-                    }}
-                    className={`rounded-md border px-2 py-0.5 ${
-                      stringScope === sc
-                        ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
-                        : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
-                    }`}
-                  >
-                    {STRING_SCOPE_PRESETS[sc].label}
-                  </button>
-                ))}
-                {stringScope === 'custom' && customStrings && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStringScope('all')
-                      setCustomStrings(undefined)
-                      resetSession()
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-700 dark:text-amber-300"
-                    title="点击恢复全部 6–1 弦"
-                  >
-                    定向：{customStrings.map((s) => `${6 - s}弦`).join('、')}
-                    <X className="size-3" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1">
-                <span className="text-[var(--faint)]">拍值：</span>
-                {([['quarter', '四分'], ['eighth', '八分']] as const).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => {
-                      setSubdivision(id)
-                      resetSession()
-                    }}
-                    className={`rounded-md border px-2 py-0.5 ${
-                      subdivision === id
-                        ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
-                        : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              {cumulativeWeak.recommendedDrill && cumulativeWeak.topWeakStrings.length > 0 && stringScope !== 'custom' && (
-                <button
-                  type="button"
-                  onClick={() => applyDrill(cumulativeWeak.recommendedDrill!)}
-                  className="ml-auto inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                >
-                  <Target className="size-3.5" aria-hidden />
-                  强化薄弱区：{cumulativeWeak.topWeakStrings.map((s) => `${6 - s}弦`).join('、')}
-                </button>
-              )}
-            </div>
-
-            {/* Hero Practice Stage */}
-            <section
-              className={`relative overflow-hidden rounded-2xl border bg-[var(--panel)] shadow-sm transition-colors ${stageBorderClass}`}
-            >
-              {/* Prompt Banner */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--sunken)]/40 px-4 py-3 sm:px-5">
-                {guideNote && (
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--acc))] text-base font-bold text-white">
-                      {leftFingerFor(guideNote, activeNotes) ?? guideNote.finger ?? '♪'}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-lg font-bold tracking-tight sm:text-xl">
-                        {6 - guideNote.stringIdx}弦{guideNote.fret}品
-                        <span className="mx-1.5 text-[var(--faint)]">·</span>
-                        <span className="text-[rgb(var(--acc))]">{midiToNoteName(guideNote.midi)}</span>
-                      </p>
-                      {leftFingerFor(guideNote, activeNotes) !== null && (
-                        <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-xs font-semibold text-sky-600 dark:text-sky-300">
-                          左{leftFingerFor(guideNote, activeNotes)}指
-                        </span>
-                      )}
-                      {guideNote.finger && (
-                        <span className="rounded-md bg-[var(--sunken)] px-2 py-0.5 text-xs font-semibold text-[var(--muted)]">
-                          右{guideNote.finger}指
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <div className="ml-auto flex flex-wrap items-center gap-2">
-                  {/* Live mini counters */}
-                  <div className="hidden items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2.5 py-1 text-[11px] tabular-nums sm:flex">
-                    <span className="text-[var(--faint)]">
-                      进度 <strong className="text-[var(--text)]">{Math.min(cursorIdx, activeNotes.length)}/{activeNotes.length}</strong>
-                    </span>
-                    <span className="text-[var(--border2)]">|</span>
-                    <span className={liveNoiseCount > 0 ? 'font-semibold text-amber-500' : 'text-[var(--faint)]'}>
-                      杂音 {liveNoiseCount}
-                    </span>
-                    <span className="text-[var(--border2)]">|</span>
-                    <span className={errorIdxs.size > 0 ? 'font-semibold text-red-500' : 'text-[var(--faint)]'}>
-                      错/闷 {errorIdxs.size}
-                    </span>
-                  </div>
-
-                  {feedback && (
-                    <span
-                      key={feedback.text}
-                      className={`gx-pop rounded-full px-3 py-1 text-xs font-semibold ${
-                        feedback.kind === 'ok'
-                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                          : feedback.kind === 'warn'
-                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                            : feedback.kind === 'bad'
-                              ? 'bg-red-500/15 text-red-600 dark:text-red-300'
-                              : 'bg-[var(--sunken)] text-[var(--muted)]'
-                      }`}
-                    >
-                      {feedback.text}
-                    </span>
-                  )}
-
-                  <div className="flex items-center gap-1 text-[11px]">
-                    {(['fret', 'note', 'none'] as LabelMode[]).map((m) => (
+                <div className="flex items-center gap-1">
+                  <span className="text-[var(--faint)]">品位</span>
+                  <div className="flex items-center rounded-lg border border-[var(--border)] bg-[var(--sunken)]/80 p-0.5">
+                    {START_FRETS.map((f) => (
                       <button
-                        key={m}
+                        key={f}
                         type="button"
-                        onClick={() => setLabelMode(m)}
-                        className={`rounded-md border px-1.5 py-0.5 ${
-                          labelMode === m
-                            ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] text-[rgb(var(--acc))]'
-                            : 'border-[var(--border)] text-[var(--faint)]'
+                        onClick={() => {
+                          setFullNeck(false)
+                          setStartFret(f)
+                          setLoopBarIdx(null)
+                          resetSession()
+                        }}
+                        className={`rounded-md px-2 py-0.5 tabular-nums transition-colors ${
+                          startFret === f && !fullNeck
+                            ? 'bg-[var(--panel)] font-semibold text-[rgb(var(--acc))] shadow-xs'
+                            : 'text-[var(--muted)] hover:text-[var(--text)]'
                         }`}
                       >
-                        {m === 'fret' ? '品位' : m === 'note' ? '音名' : '隐藏'}
+                        {f}品
                       </button>
                     ))}
                     <button
                       type="button"
-                      onClick={() => setShowLeftFinger((v) => !v)}
-                      className={`hidden rounded-md border px-1.5 py-0.5 sm:inline-block ${
-                        showLeftFinger
-                          ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] text-[rgb(var(--acc))]'
-                          : 'border-[var(--border)] text-[var(--faint)]'
+                      title="覆盖 1–12 品全指板爬格子"
+                      onClick={() => {
+                        setFullNeck(true)
+                        setLoopBarIdx(null)
+                        resetSession()
+                      }}
+                      className={`rounded-md px-2 py-0.5 tabular-nums transition-colors ${
+                        fullNeck
+                          ? 'bg-[var(--panel)] font-semibold text-[rgb(var(--acc))] shadow-xs'
+                          : 'text-[var(--muted)] hover:text-[var(--text)]'
                       }`}
                     >
-                      左指
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowRightFinger((v) => !v)}
-                      className={`hidden rounded-md border px-1.5 py-0.5 sm:inline-block ${
-                        showRightFinger
-                          ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] text-[rgb(var(--acc))]'
-                          : 'border-[var(--border)] text-[var(--faint)]'
-                      }`}
-                    >
-                      右指
+                      全品 1–12
                     </button>
                   </div>
                 </div>
-              </div>
 
-              <div className="h-[3px] w-full bg-[var(--track)]">
-                <div className="h-full bg-[rgb(var(--acc))] transition-all duration-150" style={{ width: `${progressPct}%` }} />
-              </div>
+                <label className="flex items-center gap-1.5">
+                  <span className="text-[var(--faint)]">琴弦</span>
+                  {stringScope === 'custom' && customStrings ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStringScope('all')
+                        setCustomStrings(undefined)
+                        setLoopBarIdx(null)
+                        resetSession()
+                      }}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/15 px-2 font-semibold text-amber-700 dark:text-amber-300"
+                      title="点击恢复全部 6–1 弦"
+                    >
+                      定向：{customStrings.map((s) => `${6 - s}弦`).join('、')}
+                      <X className="size-3" />
+                    </button>
+                  ) : (
+                    <AppSelect
+                      value={stringScope}
+                      options={(['all', 'low', 'mid', 'high'] as const).map((sc) => ({
+                        value: sc,
+                        label: STRING_SCOPE_PRESETS[sc].label,
+                      }))}
+                      onChange={(v) => {
+                        setStringScope(v as StringScopeId)
+                        setCustomStrings(undefined)
+                        setLoopBarIdx(null)
+                        resetSession()
+                      }}
+                      size="sm"
+                    />
+                  )}
+                </label>
 
-              {countInLeft > 0 && (
-                <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-[var(--bg)]/55 backdrop-blur-[2px]">
-                  <span
-                    key={countInLeft}
-                    className="gx-pop flex size-24 items-center justify-center rounded-full bg-[rgb(var(--acc))] text-5xl font-black text-white shadow-2xl"
-                  >
-                    {countInLeft}
-                  </span>
-                  <span className="mt-2 rounded-full bg-[var(--panel)] px-3 py-1 text-xs font-semibold text-[var(--text)] shadow">
-                    准备第 1 拍
-                  </span>
-                </div>
-              )}
-
-              <div className="p-4 sm:p-5">
-                <div className="h-[260px] w-full sm:h-[300px]">
-                  <Fretboard
-                    notes={activeNotes}
-                    targetIdx={Math.min(cursorIdx, Math.max(0, activeNotes.length - 1))}
-                    doneCount={cursorIdx}
-                    activeIdxs={demoIdxs}
-                    labelMode={labelMode}
-                    showRightFinger={showRightFinger}
-                    showLeftFinger={showLeftFinger}
-                    detectedPositions={detectedMarkers}
-                    errorIdxs={errorIdxs}
-                    buzzIdxs={buzzIdxs}
-                    maxFret={maxFretNeeded}
-                  />
-                </div>
-
-                <div className="mt-3 border-t border-[var(--border)] pt-3">
-                  {uniqueBars.length > 1 && (
-                    <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className="text-[var(--faint)]">单弦循环：</span>
+                <div className="flex items-center gap-1">
+                  <span className="text-[var(--faint)]">拍值</span>
+                  <div className="flex items-center rounded-lg border border-[var(--border)] bg-[var(--sunken)]/80 p-0.5">
+                    {([['quarter', '四分'], ['eighth', '八分']] as const).map(([id, label]) => (
                       <button
+                        key={id}
                         type="button"
                         onClick={() => {
-                          setLoopBarIdx(null)
+                          setSubdivision(id)
                           resetSession()
                         }}
-                        className={`rounded-md border px-2 py-0.5 transition-colors ${
-                          loopBarIdx === null
-                            ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
-                            : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                        className={`rounded-md px-2 py-0.5 transition-colors ${
+                          subdivision === id
+                            ? 'bg-[var(--panel)] font-semibold text-[rgb(var(--acc))] shadow-xs'
+                            : 'text-[var(--muted)] hover:text-[var(--text)]'
                         }`}
                       >
-                        全部
+                        {label}
                       </button>
-                      {uniqueBars.map((b) => (
-                        <button
-                          key={b.barIdx}
-                          type="button"
-                          onClick={() => {
-                            setLoopBarIdx(b.barIdx)
-                            setAutoLoop(true)
-                            resetSession()
-                          }}
-                          className={`rounded-md border px-2 py-0.5 transition-colors ${
-                            loopBarIdx === b.barIdx
-                              ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
-                              : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                    ))}
+                  </div>
+                </div>
+
+                {cumulativeWeak.recommendedDrill && cumulativeWeak.topWeakStrings.length > 0 && stringScope !== 'custom' && (
+                  <button
+                    type="button"
+                    onClick={() => applyDrill(cumulativeWeak.recommendedDrill!)}
+                    className="ml-auto inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                  >
+                    <Target className="size-3.5" aria-hidden />
+                    强化：{cumulativeWeak.topWeakStrings.map((s) => `${6 - s}弦`).join('、')}
+                  </button>
+                )}
+              </div>
+
+              {/* Hero Practice Stage (flex-1 so Fretboard + TabStaff fit 100% on one screen) */}
+              <section
+                className={`relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border bg-[var(--panel)] shadow-sm transition-colors ${stageBorderClass}`}
+              >
+                {/* Prompt Banner */}
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--sunken)]/40 px-4 py-2">
+                  {isFreeActive ? (
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="flex shrink-0 items-center justify-center rounded-lg bg-amber-500 px-2 py-1 text-xs font-bold text-white">
+                        自由爬
+                      </span>
+                      <p className="text-base font-bold tracking-tight sm:text-lg">
+                        {freeLive.lastText ?? '随意爬：上行/下行/跳弦/换把都可以，弹完点「结束并诊断」'}
+                      </p>
+                      {freeCentsTone !== null && freeLiveCents !== null && (
+                        <span
+                          title="音准偏差（相对最近半音）：绿 ≤10c、黄 ≤25c、红 >25c"
+                          className={`gx-pop rounded-full border px-2 py-0.5 text-xs font-bold tabular-nums ${
+                            freeCentsTone === 'ok'
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                              : freeCentsTone === 'warn'
+                                ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                : 'border-red-500/40 bg-red-500/15 text-red-600 dark:text-red-300'
                           }`}
                         >
-                          {fullNeck
-                            ? `${6 - b.stringIdx}弦 ${b.minFret}–${b.maxFret}`
-                            : `${6 - b.stringIdx}弦 · #${b.barIdx + 1}`}
-                        </button>
-                      ))}
+                          {formatCentsTag(freeLiveCents)}
+                        </span>
+                      )}
+                    </div>
+                  ) : guideNote && (
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[rgb(var(--acc))] text-sm font-bold text-white">
+                        {leftFingerFor(guideNote, activeNotes) ?? guideNote.finger ?? '♪'}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-base font-bold tracking-tight sm:text-lg">
+                          {6 - guideNote.stringIdx}弦{guideNote.fret}品
+                          <span className="mx-1.5 text-[var(--faint)]">·</span>
+                          <span className="text-[rgb(var(--acc))]">{midiToNoteName(guideNote.midi)}</span>
+                        </p>
+                        {leftFingerFor(guideNote, activeNotes) !== null && (
+                          <span className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-sky-600 dark:text-sky-300">
+                            左{leftFingerFor(guideNote, activeNotes)}指
+                          </span>
+                        )}
+                        {guideNote.finger && (
+                          <span className="rounded-md bg-[var(--sunken)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--muted)]">
+                            右{guideNote.finger}指
+                          </span>
+                        )}
+                      </div>
                     </div>
                   )}
+
+                  <div className="ml-auto flex flex-wrap items-center gap-2">
+                    <div className="hidden items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2.5 py-1 text-[11px] tabular-nums sm:flex">
+                      {isFreeActive ? (
+                        <>
+                          <span className="font-semibold text-amber-600 dark:text-amber-300">自由爬</span>
+                          <span className="text-[var(--border2)]">|</span>
+                          <span className="text-[var(--faint)]">
+                            已弹 <strong className="text-[var(--text)]">{freeLive.count} 音</strong>
+                          </span>
+                          <span className="text-[var(--border2)]">|</span>
+                          <span className={freeLive.noiseCount > 0 ? 'font-semibold text-amber-500' : 'text-[var(--faint)]'}>
+                            杂音 {freeLive.noiseCount}
+                          </span>
+                          <span className="text-[var(--border2)]">|</span>
+                          <span className="text-[var(--faint)]">实测 ~{freeLive.bpm ?? '--'} BPM</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-[var(--faint)]">
+                            进度 <strong className="text-[var(--text)]">{Math.min(cursorIdx, activeNotes.length)}/{activeNotes.length}</strong>
+                          </span>
+                          <span className="text-[var(--border2)]">|</span>
+                          <span className={liveNoiseCount > 0 ? 'font-semibold text-amber-500' : 'text-[var(--faint)]'}>
+                            杂音 {liveNoiseCount}
+                          </span>
+                          <span className="text-[var(--border2)]">|</span>
+                          <span className={errorIdxs.size > 0 ? 'font-semibold text-red-500' : 'text-[var(--faint)]'}>
+                            错/闷 {errorIdxs.size}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {feedback && (
+                      <span
+                        key={feedback.text}
+                        className={`gx-pop rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          feedback.kind === 'ok'
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                            : feedback.kind === 'warn'
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              : feedback.kind === 'bad'
+                                ? 'bg-red-500/15 text-red-600 dark:text-red-300'
+                                : 'bg-[var(--sunken)] text-[var(--muted)]'
+                        }`}
+                      >
+                        {feedback.text}
+                      </span>
+                    )}
+
+                    <div className="flex items-center gap-1 text-[11px]">
+                      {(['fret', 'note', 'none'] as LabelMode[]).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setLabelMode(m)}
+                          className={`rounded-md border px-1.5 py-0.5 ${
+                            labelMode === m
+                              ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] text-[rgb(var(--acc))]'
+                              : 'border-[var(--border)] text-[var(--faint)]'
+                          }`}
+                        >
+                          {m === 'fret' ? '品位' : m === 'note' ? '音名' : '隐藏'}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setShowLeftFinger((v) => !v)}
+                        className={`hidden rounded-md border px-1.5 py-0.5 sm:inline-block ${
+                          showLeftFinger
+                            ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] text-[rgb(var(--acc))]'
+                            : 'border-[var(--border)] text-[var(--faint)]'
+                        }`}
+                      >
+                        左指
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowRightFinger((v) => !v)}
+                        className={`hidden rounded-md border px-1.5 py-0.5 sm:inline-block ${
+                          showRightFinger
+                            ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] text-[rgb(var(--acc))]'
+                            : 'border-[var(--border)] text-[var(--faint)]'
+                        }`}
+                      >
+                        右指
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {!isFreeActive && (
+                  <div className="h-[3px] w-full shrink-0 bg-[var(--track)]">
+                    <div className="h-full bg-[rgb(var(--acc))] transition-all duration-150" style={{ width: `${progressPct}%` }} />
+                  </div>
+                )}
+
+                {countInLeft > 0 && (
+                  <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-[var(--bg)]/55 backdrop-blur-[2px]">
+                    <span
+                      key={countInLeft}
+                      className="gx-pop flex size-24 items-center justify-center rounded-full bg-[rgb(var(--acc))] text-5xl font-black text-white shadow-2xl"
+                    >
+                      {countInLeft}
+                    </span>
+                    <span className="mt-2 rounded-full bg-[var(--panel)] px-3 py-1 text-xs font-semibold text-[var(--text)] shadow">
+                      准备第 1 拍
+                    </span>
+                  </div>
+                )}
+
+                {/* Flexible Fretboard Area */}
+                <div className="flex min-h-[180px] flex-1 items-center justify-center px-3 py-2">
+                  <div className="h-full max-h-[340px] w-full">
+                    <Fretboard
+                      notes={isFreeActive ? [] : activeNotes}
+                      targetIdx={isFreeActive ? -1 : Math.min(cursorIdx, Math.max(0, activeNotes.length - 1))}
+                      doneCount={isFreeActive ? 0 : cursorIdx}
+                      activeIdxs={demoIdxs}
+                      labelMode={labelMode}
+                      showRightFinger={showRightFinger}
+                      showLeftFinger={showLeftFinger}
+                      detectedPositions={detectedMarkers}
+                      errorIdxs={errorIdxs}
+                      buzzIdxs={buzzIdxs}
+                      maxFret={maxFretNeeded}
+                    />
+                  </div>
+                </div>
+
+                {/* Compact TabStaff Dock (never pushed off-screen) */}
+                <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/20 px-3 py-2">
+                  <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-[var(--muted)]">六线谱</span>
+                      {uniqueBars.length > 1 && (
+                        <label className="flex items-center gap-1 text-[var(--faint)]">
+                          <span>单小节循环：</span>
+                          <AppSelect
+                            value={loopBarIdx === null ? 'all' : String(loopBarIdx)}
+                            options={[
+                              { value: 'all', label: `全部（${uniqueBars.length} 小节）` },
+                              ...uniqueBars.map((b) => ({
+                                value: String(b.barIdx),
+                                label: fullNeck
+                                  ? `第${b.barIdx + 1}小节 · ${6 - b.stringIdx}弦 ${b.minFret}–${b.maxFret}品`
+                                  : `第${b.barIdx + 1}小节 · ${6 - b.stringIdx}弦`,
+                              })),
+                            ]}
+                            onChange={(v) => {
+                              if (v === 'all') {
+                                setLoopBarIdx(null)
+                              } else {
+                                setLoopBarIdx(Number(v))
+                                setAutoLoop(true)
+                              }
+                              resetSession()
+                            }}
+                            size="xs"
+                          />
+                        </label>
+                      )}
+                      {loopBarIdx !== null && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLoopBarIdx(null)
+                            resetSession()
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-[rgb(var(--acc)/0.5)] bg-[rgb(var(--acc)/0.12)] px-1.5 py-0.5 font-semibold text-[rgb(var(--acc))]"
+                        >
+                          取消单节循环
+                          <X className="size-3" />
+                        </button>
+                      )}
+                    </div>
+                    <span className="hidden text-[10px] text-[var(--faint)] sm:inline">
+                      提示：直接点击下方小节号也可快速单节循环
+                    </span>
+                  </div>
                   <TabStaff
                     notes={fullNotes}
                     activeIdx={
-                      loopBarIdx === null
-                        ? (demoIdxs[0] ?? Math.min(cursorIdx, Math.max(0, fullNotes.length - 1)))
-                        : Math.max(
-                            0,
-                            fullNotes.findIndex((n, i) => (n.barIdx ?? Math.floor(i / 4)) === loopBarIdx) +
-                              Math.min(cursorIdx, Math.max(0, activeNotes.length - 1)),
-                          )
+                      isFreeActive
+                        ? -1
+                        : loopBarIdx === null
+                          ? (demoIdxs[0] ?? Math.min(cursorIdx, Math.max(0, fullNotes.length - 1)))
+                          : Math.max(
+                              0,
+                              fullNotes.findIndex((n, i) => (n.barIdx ?? Math.floor(i / 4)) === loopBarIdx) +
+                                Math.min(cursorIdx, Math.max(0, activeNotes.length - 1)),
+                            )
                     }
                     errorIdxs={errorIdxs}
                     buzzIdxs={buzzIdxs}
@@ -1709,6 +2043,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                       resetSession()
                     }}
                     onSelectIdx={(i) => {
+                      if (modeRef.current === 'free' && sessionActiveRef.current) return
                       if (loopBarIdx === null) {
                         cursorRef.current = i
                         setCursorIdx(i)
@@ -1716,12 +2051,24 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                     }}
                   />
                 </div>
-              </div>
-            </section>
+              </section>
+            </div>
+
+            {/* Right-Hand Docked Collapsible Tutorial Panel (0 vertical squeeze!) */}
+            <SpiderGuidePanel
+              patternDef={currentPatternDef}
+              startFret={startFret}
+              fullNeck={fullNeck}
+              subdivision={subdivision}
+              bpm={bpm}
+              expanded={guideExpanded}
+              onToggle={() => setGuideExpanded((v) => !v)}
+            />
           </div>
         ) : (
           /* Tab 2: 评估与薄弱区 */
-          <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 pb-4">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 lg:px-5">
+            <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 pb-4">
             {/* Daily Check-in Dashboard */}
             <section className="rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1908,9 +2255,9 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
               <SpiderReportPanel
                 inline
                 report={latestReport}
-                config={{ pattern, startFret, bpm, fullNeck }}
+                config={{ pattern, startFret, bpm, fullNeck: latestReport.mode === 'free' ? true : fullNeck }}
                 history={history}
-                onRetry={() => void startSession(practiceMode)}
+                onRetry={() => void startSession(latestReport.mode)}
                 onAdjustBpm={(delta) => handleBpmChange(bpm + delta)}
                 onApplyDrill={(rec) => applyDrill(rec.drill)}
                 onDrillString={handleDrillString}
@@ -1944,8 +2291,11 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                             <td className="py-2 pr-3 tabular-nums text-[var(--faint)]">{r.dateKey}</td>
                             <td className="py-2 pr-3 font-medium">
                               {pLabel} · {r.fullNeck ? '全品 1–12' : `${r.startFret}品`}
+                              {r.mode === 'free' ? ' · 自由爬' : ''}
                             </td>
-                            <td className="py-2 pr-3 tabular-nums">{r.bpm} BPM</td>
+                            <td className="py-2 pr-3 tabular-nums">
+                              {r.mode === 'free' && r.actualBpm ? `${r.actualBpm} BPM` : `${r.bpm} BPM`}
+                            </td>
                             <td className="py-2 pr-3 font-bold tabular-nums">
                               {r.grade} · {r.score}分
                             </td>
@@ -1965,13 +2315,14 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                 </div>
               </section>
             )}
+            </div>
           </div>
         )}
       </main>
 
       {/* 3. Bottom Fixed Transport Dock */}
-      <footer className="shrink-0 border-t border-[var(--border)] bg-[var(--panel)]/95 px-4 py-2.5 backdrop-blur lg:px-6">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2.5">
+      <footer className="shrink-0 border-t border-[var(--border)] bg-[var(--panel)]/95 px-4 py-2 backdrop-blur lg:px-5">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -2073,6 +2424,37 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
 
             <button
               type="button"
+              onClick={() =>
+                sessionActive && practiceMode === 'free' ? finishFreeCrawl() : void startSession('free')
+              }
+              title={
+                fullNeck
+                  ? '全品 1–12 推荐：不按固定顺序，随意爬全指板，系统实时推断弹出的弦品并生成诊断'
+                  : '自由爬：不按固定顺序或节拍，随意爬任意把位，结束时生成诊断报告'
+              }
+              className={`flex h-10 items-center gap-1.5 rounded-xl border px-4 text-sm font-semibold transition-colors ${
+                sessionActive && practiceMode === 'free'
+                  ? 'border-red-500 bg-red-600 text-white hover:bg-red-500'
+                  : fullNeck
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-700 shadow-xs hover:bg-amber-500/25 dark:text-amber-300'
+                    : 'border-[var(--border)] bg-[var(--sunken)] text-[var(--text)] hover:bg-[var(--track)]'
+              }`}
+            >
+              {sessionActive && practiceMode === 'free' ? (
+                <Square className="size-3.5 fill-current" aria-hidden />
+              ) : (
+                <Sparkles className="size-4" aria-hidden />
+              )}
+              <span>{sessionActive && practiceMode === 'free' ? '结束并诊断' : '自由爬'}</span>
+              {fullNeck && !(sessionActive && practiceMode === 'free') && (
+                <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold leading-none text-white">
+                  推荐
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={resetSession}
               title="重置 (R)"
               aria-label="重置"
@@ -2152,9 +2534,9 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
           <div className="relative z-10 max-h-[90vh] w-full max-w-4xl overflow-y-auto p-1">
             <SpiderReportPanel
               report={latestReport}
-              config={{ pattern, startFret, bpm, fullNeck }}
+              config={{ pattern, startFret, bpm, fullNeck: latestReport.mode === 'free' ? true : fullNeck }}
               history={history}
-              onRetry={() => void startSession(practiceMode)}
+              onRetry={() => void startSession(latestReport.mode)}
               onAdjustBpm={(delta) => handleBpmChange(bpm + delta)}
               onApplyDrill={(rec) => applyDrill(rec.drill)}
               onDrillString={handleDrillString}

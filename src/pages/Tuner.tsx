@@ -16,6 +16,7 @@ import {
 
 import { audioLog } from '@/audio/debugLog'
 import {
+  formatMissingDefaultMicError,
   listAudioInputs,
   listAudioOutputs,
   startGuitarInput,
@@ -35,7 +36,13 @@ import {
 } from '@/audio/pitch'
 import { playFrequency } from '@/audio/playback'
 import { midiToFrequency, pluckTone } from '@/audio/synth'
-import { loadAudioPrefs, saveAudioPref } from '@/beginner/storage'
+import {
+  clearDefaultInputDevice,
+  loadAudioPrefs,
+  saveAudioPref,
+  saveDefaultInputDevice,
+} from '@/beginner/storage'
+import AppSelect from '@/components/AppSelect'
 
 const SAMPLE_RATE = 44100
 const CYCLE_MS = 2200
@@ -474,7 +481,9 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
   const [source, setSource] = useState<'mock' | 'real'>('real')
   const [devices, setDevices] = useState<AudioInputDevice[]>([])
   const [outputDevices, setOutputDevices] = useState<AudioOutputDevice[]>([])
-  const [deviceId, setDeviceId] = useState(initialPrefs.deviceId)
+  const [deviceId, setDeviceId] = useState(initialPrefs.defaultDeviceId || initialPrefs.deviceId)
+  const [defaultDeviceId, setDefaultDeviceId] = useState(initialPrefs.defaultDeviceId)
+  const [defaultDeviceLabel, setDefaultDeviceLabel] = useState(initialPrefs.defaultDeviceLabel)
   const [outputDeviceId, setOutputDeviceId] = useState(initialPrefs.outputDeviceId)
   const supportsOutputSelect = useMemo(() => supportsOutputDeviceSelection(), [])
   const [channelMode, setChannelMode] = useState<InputChannelMode>(initialPrefs.channelMode)
@@ -490,6 +499,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
   const [deviceLabel, setDeviceLabel] = useState<string | null>(null)
 
   const handleRef = useRef<GuitarInputHandle | null>(null)
+  const listenGenRef = useRef(0)
   const ctxResumeRef = useRef<(() => void) | null>(null)
   const frameRef = useRef<Float32Array<ArrayBuffer>>(new Float32Array(8192))
   const ringRef = useRef<Float32Array>(new Float32Array(8192))
@@ -527,6 +537,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
   useEffect(() => {
     if (!settingsOpen) return
     const onPointerDown = (e: PointerEvent) => {
+      if ((e.target as Element | null)?.closest('[data-app-select-menu="true"]')) return
       if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
         setSettingsOpen(false)
       }
@@ -560,6 +571,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
   }, [])
 
   const stopLive = useCallback(() => {
+    listenGenRef.current++
     cancelAnimationFrame(rafRef.current)
     audioLog('tuner', 'stopLive')
     if (ctxResumeRef.current) {
@@ -582,7 +594,10 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
     async (devOverride?: string) => {
       setLiveError(null)
       stopLive()
-      const targetDev = devOverride ?? deviceId
+      const gen = listenGenRef.current
+      const targetDev =
+        devOverride !== undefined ? devOverride : deviceId || defaultDeviceId
+      const isPinnedDefault = Boolean(defaultDeviceId && targetDev === defaultDeviceId)
       let handle: GuitarInputHandle
       try {
         handle = await startGuitarInput(targetDev || undefined, {
@@ -593,10 +608,15 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
           outputDeviceId,
         })
       } catch (e) {
+        if (gen !== listenGenRef.current) return
         const gone =
           e instanceof DOMException &&
           (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')
         if (targetDev && gone) {
+          if (isPinnedDefault) {
+            setLiveError(formatMissingDefaultMicError(defaultDeviceLabel))
+            return
+          }
           setDeviceId('')
           saveAudioPref('device', '')
           try {
@@ -608,6 +628,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
               outputDeviceId,
             })
           } catch (e2) {
+            if (gen !== listenGenRef.current) return
             setLiveError(formatInputError(e2))
             return
           }
@@ -615,6 +636,11 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
           setLiveError(formatInputError(e))
           return
         }
+      }
+
+      if (gen !== listenGenRef.current) {
+        handle.stop()
+        return
       }
 
       handleRef.current = handle
@@ -629,6 +655,10 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
       if (settings?.deviceId) {
         setDeviceId(settings.deviceId)
         saveAudioPref('device', settings.deviceId)
+      }
+      if (targetDev && targetDev === defaultDeviceId && track?.label && track.label !== defaultDeviceLabel) {
+        setDefaultDeviceLabel(track.label)
+        saveDefaultInputDevice(defaultDeviceId, track.label)
       }
       setDeviceLabel(track?.label || '声卡输入')
       void refreshDevicesList()
@@ -772,7 +802,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
       }
       rafRef.current = requestAnimationFrame(draw)
     },
-    [channelMode, deviceId, monitorTone, monitorVolume, outputDeviceId, refreshDevicesList, stopLive],
+    [channelMode, defaultDeviceId, defaultDeviceLabel, deviceId, monitorTone, monitorVolume, outputDeviceId, refreshDevicesList, stopLive],
   )
 
   useEffect(() => {
@@ -782,12 +812,12 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
       const track = handleRef.current?.stream.getAudioTracks()[0]
       if (!track || track.readyState === 'ended') {
         setTrackEnded(false)
-        void startLive()
+        void startLive(defaultDeviceId ? defaultDeviceId : undefined)
       }
     }
     navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange)
     return () => navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange)
-  }, [source, refreshDevicesList, startLive])
+  }, [source, refreshDevicesList, startLive, defaultDeviceId])
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -798,6 +828,9 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
   }, [])
 
   const activeIdx = mode === 'manual' ? selectedIdx : detectedIdx
+  const defaultDeviceMissing = Boolean(
+    defaultDeviceId && !devices.some((d) => d.deviceId === defaultDeviceId),
+  )
   const targetFreq = (idx: number) => midiToFrequency(targets[idx]) * (a4 / 440)
   const dir = getTuningDirection(result)
 
@@ -1048,27 +1081,45 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
                   </button>
                 </div>
 
+                {liveError && (
+                  <p className="mb-3 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs text-red-500">
+                    {liveError}
+                  </p>
+                )}
+
                 <div className="space-y-3">
                   <div className="flex items-center gap-2">
-                    <select
+                    <AppSelect
                       value={deviceId}
+                      options={[
+                        { value: '', label: '默认音频输入设备' },
+                        ...(defaultDeviceMissing
+                          ? [
+                              {
+                                value: defaultDeviceId,
+                                label: `${defaultDeviceLabel || '默认麦克风'}（未连接）`,
+                                description: '已设为固定默认麦克风',
+                                disabled: false,
+                              },
+                            ]
+                          : []),
+                        ...devices.map((d, i) => ({
+                          value: d.deviceId,
+                          label: d.label || `音频输入 ${i + 1}`,
+                          description:
+                            d.deviceId === defaultDeviceId ? '已设为固定默认麦克风' : undefined,
+                        })),
+                      ]}
                       disabled={source !== 'real'}
-                      onChange={(e) => {
-                        const v = e.target.value
+                      onChange={(v) => {
                         setDeviceId(v)
                         saveAudioPref('device', v)
                         if (source === 'real') void startLive(v)
                       }}
-                      aria-label="音频输入设备"
-                      className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--sunken)] px-2.5 py-1.5 text-xs text-[var(--text)]"
-                    >
-                      <option value="">默认音频输入设备</option>
-                      {devices.map((d, i) => (
-                        <option key={`${d.deviceId}-${i}`} value={d.deviceId}>
-                          {d.label || `音频输入 ${i + 1}`}
-                        </option>
-                      ))}
-                    </select>
+                      ariaLabel="音频输入设备"
+                      size="sm"
+                      className="min-w-0 flex-1"
+                    />
                     <button
                       type="button"
                       onClick={() => void refreshDevicesList()}
@@ -1078,6 +1129,71 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
                       <RefreshCw className="size-3.5" />
                     </button>
                   </div>
+
+                  {(deviceId || defaultDeviceId) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {defaultDeviceId && (
+                        <span className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
+                          固定默认：{defaultDeviceLabel || '默认麦克风'}
+                          {defaultDeviceMissing ? '（未连接）' : ''}
+                        </span>
+                      )}
+                      {deviceId && deviceId !== defaultDeviceId && (
+                        <button
+                          type="button"
+                          disabled={source !== 'real'}
+                          onClick={() => {
+                            const idx = devices.findIndex((d) => d.deviceId === deviceId)
+                            const label =
+                              devices[idx]?.label ||
+                              (idx >= 0 ? `音频输入 ${idx + 1}` : deviceLabel || '音频输入')
+                            setDefaultDeviceId(deviceId)
+                            setDefaultDeviceLabel(label)
+                            saveDefaultInputDevice(deviceId, label)
+                          }}
+                          title="将当前麦克风设为固定默认麦克风（之后找不到会直接报错，不会静默回退）"
+                          className="rounded-lg border border-[var(--border)] bg-[var(--sunken)] px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:border-[rgb(var(--acc)/0.6)] hover:text-[rgb(var(--acc))] disabled:opacity-50"
+                        >
+                          设为默认
+                        </button>
+                      )}
+                      {deviceId && deviceId === defaultDeviceId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDefaultDeviceId('')
+                            setDefaultDeviceLabel('')
+                            clearDefaultInputDevice()
+                          }}
+                          title="点击取消固定默认麦克风"
+                          className="rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300"
+                        >
+                          已设为默认 ×
+                        </button>
+                      )}
+                      {!deviceId && defaultDeviceId && (
+                        <>
+                          <span className="text-[11px] text-[var(--faint)]">默认未启用</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDefaultDeviceId('')
+                              setDefaultDeviceLabel('')
+                              clearDefaultInputDevice()
+                            }}
+                            className="rounded-lg border border-[var(--border)] bg-[var(--sunken)] px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:text-red-500"
+                          >
+                            取消默认
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {defaultDeviceId && (
+                    <p className="text-[11px] text-[var(--faint)]">
+                      找不到固定默认麦克风时将直接报错，不会静默回退到系统默认。
+                    </p>
+                  )}
 
                   {channelCount >= 2 && (
                     <div className="flex items-center justify-between">
@@ -1107,24 +1223,24 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
 
                   {supportsOutputSelect && outputDevices.length > 0 && (
                     <div className="flex items-center gap-2">
-                      <select
+                      <AppSelect
                         value={outputDeviceId}
-                        aria-label="输出设备（耳机/音箱）"
-                        onChange={(e) => {
-                          const sinkId = e.target.value
+                        options={[
+                          { value: '', label: '默认输出设备（系统耳机/扬声器）' },
+                          ...outputDevices.map((d, i) => ({
+                            value: d.deviceId,
+                            label: d.label || `输出设备 ${i + 1}`,
+                          })),
+                        ]}
+                        onChange={(sinkId) => {
                           setOutputDeviceId(sinkId)
                           saveAudioPref('outputDevice', sinkId)
                           void handleRef.current?.setOutputDevice(sinkId)
                         }}
-                        className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--sunken)] px-2.5 py-1.5 text-xs text-[var(--text)]"
-                      >
-                        <option value="">默认输出设备（系统耳机/扬声器）</option>
-                        {outputDevices.map((d, i) => (
-                          <option key={`${d.deviceId}-${i}`} value={d.deviceId}>
-                            {d.label || `输出设备 ${i + 1}`}
-                          </option>
-                        ))}
-                      </select>
+                        ariaLabel="输出设备（耳机/音箱）"
+                        size="sm"
+                        className="min-w-0 flex-1"
+                      />
                       <button
                         type="button"
                         disabled={!liveRunning}

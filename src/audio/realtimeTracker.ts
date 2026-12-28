@@ -29,6 +29,8 @@ export interface TrackedNoteOnset {
   peakDb: number
   /** Whether a strong 2nd-harmonic reading on a wound string was folded down. */
   octaveFolded: boolean
+  /** Harmonic brightness (h2+h3)/(f0+h2+h3) in 0..1 (higher = brighter); null when not measured. */
+  harmonicRatio?: number | null
   /** Latency from onset detection to commit (ms). */
   detectLatencyMs: number
   /** Post-onset PCM window (populated in strumMode for spectrum chord evaluation). */
@@ -56,6 +58,8 @@ export interface TrackedNoteFinalize {
   bleedMidi: number | null
   /** Lowest pitch clarity observed during strong sustain body (0..1). */
   minBodyClarity: number
+  /** Harmonic brightness (h2+h3)/(f0+h2+h3) in 0..1 (higher = brighter); null when not measured. */
+  harmonicRatio?: number | null
 }
 
 export interface LivePitchSnapshot {
@@ -95,7 +99,13 @@ interface PendingNote {
   peakRms: number
   lastActiveSec: number
   lastStrongSec: number
-  pitchFrames: Array<{ midi: number; frequency: number; clarity: number; octaveFolded: boolean }>
+  pitchFrames: Array<{
+    midi: number
+    frequency: number
+    clarity: number
+    octaveFolded: boolean
+    harmonicRatio: number | null
+  }>
   claritySum: number
   clarityCount: number
   bodyFrames: number
@@ -106,6 +116,7 @@ interface PendingNote {
   preRms: number
   committedFreq: number | null
   committedMidi: number | null
+  harmonicRatio: number | null
   prevNoteMidi: number | null
   minBodyClarity: number
   bleedChecked: boolean
@@ -256,6 +267,7 @@ export class RealtimeGuitarTracker {
     clarity: number
     note: string
     octaveFolded: boolean
+    harmonicRatio: number | null
   } | null {
     const targetFreq = expectedMidi !== null ? midiToFreq(expectedMidi) : null
     const primaryWin = targetFreq ? fastWindowSize(sampleRate, targetFreq) : 2048
@@ -267,11 +279,13 @@ export class RealtimeGuitarTracker {
     }
 
     let res = tryWindow(primaryWin)
+    let chosenWin = primaryWin
     // Fallback to 4096 if fast window missed or returned weak clarity (catches wrong low strings).
     if ((!res || res.clarity < 0.82) && primaryWin < 4096 && this.ringFilled >= 4096) {
       const lowRes = tryWindow(4096)
       if (lowRes && (!res || lowRes.clarity > res.clarity + 0.03 || (expectedMidi !== null && lowRes.midi === expectedMidi))) {
         res = lowRes
+        chosenWin = 4096
       }
     }
     if (!res) return null
@@ -291,6 +305,45 @@ export class RealtimeGuitarTracker {
       }
     }
 
+    const probeBuf = this.copyTail(chosenWin)
+
+    // Free-crawl wound-string octave guard (expectedMidi === null only): when the
+    // detector reports a high note (midi >= 52, ~E3) it may have locked onto the
+    // 2nd harmonic of a wound low string instead of the true fundamental. Probe
+    // freq/2 with Goertzel on the same window and fold down only when the
+    // sub-octave carries genuine fundamental energy: well above the noise floor
+    // AND a substantial fraction of the detected (2nd-harmonic) magnitude. A
+    // legitimately played high note has almost no energy at freq/2 (measured
+    // ratio ~0.01), and a pure 2nd-harmonic tone has none either, so neither
+    // folds. 162Hz (not nominal 164.8Hz) tolerates flat wound strings; the
+    // freq/2 >= 75Hz gate keeps the fold target at/above the E2 region.
+    if (
+      expectedMidi === null &&
+      !octaveFolded &&
+      midi >= 52 &&
+      freq >= 162 &&
+      freq / 2 >= 75 &&
+      midi - 12 >= 40
+    ) {
+      const subMag = goertzelMagnitude(probeBuf, sampleRate, freq / 2)
+      const detMag = goertzelMagnitude(probeBuf, sampleRate, freq)
+      const absMin = Math.max(0.008, Math.min(0.028, this.noiseFloor * 1.5))
+      if (detMag > 1e-4 && subMag >= absMin && subMag >= detMag * 0.15) {
+        freq = freq / 2
+        midi = midi - 12
+        octaveFolded = true
+      }
+    }
+
+    // Lightweight brightness feature for downstream fretboard inference:
+    // (h2 + h3) / (f0 + h2 + h3) at the (possibly folded) fundamental.
+    const f0Mag = goertzelMagnitude(probeBuf, sampleRate, freq)
+    const h2Mag = goertzelMagnitude(probeBuf, sampleRate, freq * 2)
+    const h3Mag = goertzelMagnitude(probeBuf, sampleRate, freq * 3)
+    const magSum = f0Mag + h2Mag + h3Mag
+    const harmonicRatio =
+      magSum > 1e-4 ? Math.round((Math.min(1, (h2Mag + h3Mag) / magSum)) * 1000) / 1000 : null
+
     const mapped = frequencyToPitch(freq)
     return {
       midi,
@@ -299,6 +352,7 @@ export class RealtimeGuitarTracker {
       cents: mapped.cents,
       clarity: res.clarity,
       octaveFolded,
+      harmonicRatio,
     }
   }
 
@@ -318,6 +372,7 @@ export class RealtimeGuitarTracker {
         peakRms: note.peakRms,
         peakDb: rmsToDb(note.peakRms),
         octaveFolded: false,
+        harmonicRatio: null,
         detectLatencyMs: Math.round((nowSec - note.onsetTimeSec) * 1000),
       })
       return
@@ -331,19 +386,14 @@ export class RealtimeGuitarTracker {
       else counts.set(f.midi, [f])
     }
     let bestMidi = frames[0].midi
-    let bestGroup = frames
+    let bestLen = -1
     for (const [m, arr] of counts) {
-      if (arr.length > bestGroup.length || (m === note.expectedMidiAtOnset && arr.length === bestGroup.length)) {
+      if (arr.length > bestLen || (m === note.expectedMidiAtOnset && arr.length === bestLen)) {
         bestMidi = m
-        bestGroup = arr
+        bestLen = arr.length
       }
     }
-    if (counts.size === 1) {
-      bestGroup = frames
-      bestMidi = frames[0].midi
-    } else {
-      bestGroup = counts.get(bestMidi) ?? frames
-    }
+    const bestGroup = counts.get(bestMidi) ?? frames
     const freqs = bestGroup.map((f) => f.frequency).sort((a, b) => a - b)
     const medFreq = freqs[Math.floor(freqs.length / 2)]
     const avgClarity = bestGroup.reduce((a, b) => a + b.clarity, 0) / bestGroup.length
@@ -353,6 +403,15 @@ export class RealtimeGuitarTracker {
       note.expectedMidiAtOnset !== null && bestMidi === note.expectedMidiAtOnset
         ? Math.round(1200 * Math.log2(medFreq / midiToFreq(note.expectedMidiAtOnset)))
         : mapped.cents
+
+    const harmonicVals = bestGroup
+      .map((f) => f.harmonicRatio)
+      .filter((v): v is number => v !== null && Number.isFinite(v))
+      .sort((a, b) => a - b)
+    const medHarmonicRatio = harmonicVals.length
+      ? harmonicVals[Math.floor(harmonicVals.length / 2)]
+      : null
+    note.harmonicRatio = medHarmonicRatio
 
     note.committedFreq = medFreq
     note.committedMidi = bestMidi
@@ -369,6 +428,7 @@ export class RealtimeGuitarTracker {
       peakRms: note.peakRms,
       peakDb: rmsToDb(note.peakRms),
       octaveFolded: folded,
+      harmonicRatio: medHarmonicRatio,
       detectLatencyMs: Math.round((nowSec - note.onsetTimeSec) * 1000),
     })
   }
@@ -396,6 +456,7 @@ export class RealtimeGuitarTracker {
       bleedRatio: note.bleedRatio,
       bleedMidi: note.bleedMidi,
       minBodyClarity: note.minBodyClarity,
+      harmonicRatio: note.harmonicRatio,
     })
   }
 
@@ -502,6 +563,7 @@ export class RealtimeGuitarTracker {
         preRms,
         committedFreq: null,
         committedMidi: null,
+        harmonicRatio: null,
         prevNoteMidi: this.prevCommittedMidi,
         minBodyClarity: 1,
         bleedChecked: false,
@@ -593,6 +655,7 @@ export class RealtimeGuitarTracker {
               frequency: detected.frequency,
               clarity: detected.clarity,
               octaveFolded: detected.octaveFolded,
+              harmonicRatio: detected.harmonicRatio,
             })
             const fLen = note.pitchFrames.length
             const fastSingleClean =

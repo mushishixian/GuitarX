@@ -8,6 +8,7 @@ import {
   type GuitarInputHandle,
 } from '@/audio/input'
 import { detectPitch, type PitchResult } from '@/audio/pitch'
+import AppSelect from '@/components/AppSelect'
 
 const OPEN_STRINGS = [
   { midi: 40, label: '6弦 E2' },
@@ -347,20 +348,21 @@ export default function AudioDebugPage() {
           <section className={panel}>
             <h2 className="font-semibold">设备与采集</h2>
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <select
+              <AppSelect
                 value={selectedId}
+                options={[
+                  { value: '', label: '默认音频输入设备' },
+                  ...devices.map((d, i) => ({
+                    value: d.deviceId,
+                    label: d.label || `音频输入 ${i + 1}`,
+                  })),
+                ]}
                 disabled={running}
-                onChange={(e) => setSelectedId(e.target.value)}
-                aria-label="音频输入设备"
-                className="min-w-56 flex-1 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-3 py-2 text-sm   disabled:opacity-50"
-              >
-                <option value="">默认音频输入设备</option>
-                {devices.map((d, i) => (
-                  <option key={`${d.deviceId}-${i}`} value={d.deviceId}>
-                    {d.label || `音频输入 ${i + 1}`}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setSelectedId(v)}
+                ariaLabel="音频输入设备"
+                size="md"
+                className="min-w-56 flex-1"
+              />
               <button
                 type="button"
                 onClick={() => void refreshDevices()}

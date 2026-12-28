@@ -15,6 +15,10 @@ export interface AudioOutputDevice {
 export type InputChannelMode = 'mix' | 'left' | 'right'
 export type MonitorToneMode = 'warm' | 'raw'
 
+export function formatMissingDefaultMicError(label: string): string {
+  return `未找到默认麦克风「${label || '已设定的设备'}」，请检查是否已插好或被系统禁用，或手动切换其他设备。`
+}
+
 export interface AudioFramePacket {
   samples: Float32Array
   sampleRate: number

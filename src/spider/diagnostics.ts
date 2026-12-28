@@ -55,7 +55,7 @@ export interface SpiderRunRecord {
   stringScope: StringScopeId
   customStrings?: number[]
   fullNeck?: boolean
-  mode: 'follow' | 'speed'
+  mode: 'follow' | 'speed' | 'free'
   bpm: number
   actualBpm: number | null
   score: number

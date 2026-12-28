@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 
 import {
+  formatMissingDefaultMicError,
   listAudioInputs,
   listAudioOutputs,
   startGuitarInput,
@@ -82,6 +83,7 @@ import {
 } from '@/beginner/lessons'
 import {
   appendEvalHistory,
+  clearDefaultInputDevice,
   loadAudioPrefs,
   loadBpmMap,
   loadCompleted,
@@ -89,6 +91,7 @@ import {
   loadLastLessonId,
   loadSwitchBest,
   saveAudioPref,
+  saveDefaultInputDevice,
   saveBpmMap,
   saveCompleted,
   saveLastLessonId,
@@ -178,7 +181,13 @@ export default function BeginnerPage({
   // Audio device & calibration state
   const [audioDevices, setAudioDevices] = useState<AudioInputDevice[]>([])
   const [outputDevices, setOutputDevices] = useState<AudioOutputDevice[]>([])
-  const [deviceId, setDeviceId] = useState<string>(initialPrefs.deviceId)
+  const [deviceId, setDeviceId] = useState<string>(
+    initialPrefs.defaultDeviceId || initialPrefs.deviceId,
+  )
+  const [defaultDeviceId, setDefaultDeviceId] = useState<string>(initialPrefs.defaultDeviceId)
+  const [defaultDeviceLabel, setDefaultDeviceLabel] = useState<string>(
+    initialPrefs.defaultDeviceLabel,
+  )
   const [outputDeviceId, setOutputDeviceId] = useState<string>(initialPrefs.outputDeviceId)
   const supportsOutputSelect = useMemo(() => supportsOutputDeviceSelection(), [])
   const [channelMode, setChannelMode] = useState<InputChannelMode>(initialPrefs.channelMode)
@@ -853,7 +862,9 @@ export default function BeginnerPage({
     async (deviceOverride?: string) => {
       if (handleRef.current || listenStartingRef.current) return
       const gen = listenGenRef.current
-      const targetDev = deviceOverride ?? deviceId
+      const targetDev =
+        deviceOverride !== undefined ? deviceOverride : deviceId || defaultDeviceId
+      const isPinnedDefault = Boolean(defaultDeviceId && targetDev === defaultDeviceId)
       listenStartingRef.current = true
       setListenStarting(true)
       setLiveError(null)
@@ -878,6 +889,15 @@ export default function BeginnerPage({
             e instanceof DOMException &&
             (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')
           if (!gone) throw e
+          if (isPinnedDefault) {
+            if (gen !== listenGenRef.current) return
+            listenStartingRef.current = false
+            if (aliveRef.current) {
+              setListenStarting(false)
+              setLiveError(formatMissingDefaultMicError(defaultDeviceLabel))
+            }
+            return
+          }
           setDeviceId('')
           saveAudioPref('device', '')
           handle = await startGuitarInput(undefined, {
@@ -919,6 +939,11 @@ export default function BeginnerPage({
       if (actualId) {
         setDeviceId(actualId)
         saveAudioPref('device', actualId)
+      }
+      const trackLabel = handle.stream.getAudioTracks()[0]?.label
+      if (targetDev && targetDev === defaultDeviceId && trackLabel && trackLabel !== defaultDeviceLabel) {
+        setDefaultDeviceLabel(trackLabel)
+        saveDefaultInputDevice(defaultDeviceId, trackLabel)
       }
       void listAudioInputs()
         .then((list) => {
@@ -1001,7 +1026,7 @@ export default function BeginnerPage({
         }
       })
     },
-    [channelMode, deviceId, gain, handleNoteFinalize, handleNoteOnset, monitorTone, monitorVolume, noiseFloor, outputDeviceId],
+    [channelMode, defaultDeviceId, defaultDeviceLabel, deviceId, gain, handleNoteFinalize, handleNoteOnset, monitorTone, monitorVolume, noiseFloor, outputDeviceId],
   )
 
   const handleToggleMonitor = useCallback(() => {
@@ -1700,6 +1725,18 @@ export default function BeginnerPage({
               saveAudioPref('device', v)
               stopListen()
               void startListen(v)
+            }}
+            defaultDeviceId={defaultDeviceId}
+            defaultDeviceLabel={defaultDeviceLabel}
+            onSetDefaultDevice={(id, label) => {
+              setDefaultDeviceId(id)
+              setDefaultDeviceLabel(label)
+              saveDefaultInputDevice(id, label)
+            }}
+            onClearDefaultDevice={() => {
+              setDefaultDeviceId('')
+              setDefaultDeviceLabel('')
+              clearDefaultInputDevice()
             }}
             onOutputDeviceChange={(sinkId) => {
               setOutputDeviceId(sinkId)

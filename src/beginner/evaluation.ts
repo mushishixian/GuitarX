@@ -167,7 +167,7 @@ export interface EvalReport {
   overallScore: number
   grade: GradeLetter
   bpm: number
-  mode: 'follow' | 'speed'
+  mode: 'follow' | 'speed' | 'free'
   totalNotes: number
   correctNotes: number
   wrongPitchNotes: number

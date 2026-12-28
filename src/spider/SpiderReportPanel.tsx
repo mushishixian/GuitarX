@@ -147,7 +147,7 @@ export default function SpiderReportPanel({
                 {noiseVerdict.text}
               </span>
               <span className="rounded-full bg-[var(--sunken)] px-2 py-0.5 text-[11px] text-[var(--muted)] tabular-nums">
-                {report.mode === 'speed' ? '稳拍评估' : '跟弹体检'} · 目标 {report.bpm} BPM
+                {report.mode === 'free' ? '自由爬诊断' : report.mode === 'speed' ? '稳拍评估' : '跟弹体检'} · 目标 {report.bpm} BPM
                 {report.actualBpm ? ` / 实测 ${report.actualBpm} BPM` : ''}
               </span>
               <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300 tabular-nums">
@@ -162,6 +162,11 @@ export default function SpiderReportPanel({
               {' · '}错音 <span className="font-semibold text-red-500">{report.wrongPitchNotes}</span>
               {' · '}漏弹 {report.missedNotes}
             </p>
+            {report.mode === 'free' && (
+              <p className="mt-1 text-[11px] text-[var(--faint)]">
+                自由爬弦品按相邻把位自动推断（等音异弦仅供参考），重点看打品/闷音/串弦与卡顿位置。
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">

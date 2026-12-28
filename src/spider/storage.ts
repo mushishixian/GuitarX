@@ -24,7 +24,7 @@ export const DEFAULT_SPIDER_PREFS: SpiderPrefs = {
   stringScope: 'all',
   dailyGoal: 3,
   fullNeck: false,
-  guideExpanded: true,
+  guideExpanded: false,
 }
 
 function readJson<T>(key: string, fallback: T): T {

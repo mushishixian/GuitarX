@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   ArrowLeft,
   CheckCircle2,
@@ -8,10 +8,20 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
+  Mic,
+  RefreshCw,
   Sparkles,
   Trash2,
   AlertCircle,
 } from 'lucide-react'
+
+import { listAudioInputs, type AudioInputDevice } from '@/audio/input'
+import {
+  clearDefaultInputDevice,
+  loadAudioPrefs,
+  saveDefaultInputDevice,
+} from '@/beginner/storage'
+import AppSelect from '@/components/AppSelect'
 
 import { AI_PROVIDERS, getProviderPreset, testAiConnection } from '@/ai/client'
 import {
@@ -48,6 +58,53 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
     kind: 'success' | 'error'
     text: string
   } | null>(null)
+  const [micDevices, setMicDevices] = useState<AudioInputDevice[]>([])
+  const [defaultMicId, setDefaultMicId] = useState(() => loadAudioPrefs().defaultDeviceId)
+  const [defaultMicLabel, setDefaultMicLabel] = useState(
+    () => loadAudioPrefs().defaultDeviceLabel,
+  )
+  const [micSelection, setMicSelection] = useState(() => loadAudioPrefs().defaultDeviceId)
+  const [micError, setMicError] = useState<string | null>(null)
+  const [micBusy, setMicBusy] = useState(false)
+
+  const refreshMicDevices = useCallback(async () => {
+    try {
+      setMicDevices(await listAudioInputs())
+    } catch {
+      setMicDevices([])
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    listAudioInputs()
+      .then((d) => {
+        if (!cancelled) setMicDevices(d)
+      })
+      .catch(() => {
+        if (!cancelled) setMicDevices([])
+      })
+    const onDeviceChange = () => void refreshMicDevices()
+    navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange)
+    return () => {
+      cancelled = true
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange)
+    }
+  }, [refreshMicDevices])
+
+  const handleDetectMicPermission = async () => {
+    setMicBusy(true)
+    setMicError(null)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      stream.getTracks().forEach((t) => t.stop())
+      await refreshMicDevices()
+    } catch (err) {
+      setMicError(err instanceof Error ? err.message : '麦克风权限检测失败')
+    } finally {
+      setMicBusy(false)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -179,6 +236,24 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
   }
 
   const currentPreset = getProviderPreset(settings.provider)
+  const defaultMicMissing = Boolean(
+    defaultMicId && !micDevices.some((d) => d.deviceId === defaultMicId),
+  )
+  const micLabelsMissing =
+    micDevices.length === 0 || micDevices.every((d) => !d.label)
+  const micSelectionLabel = (() => {
+    const idx = micDevices.findIndex((d) => d.deviceId === micSelection)
+    if (idx >= 0) return micDevices[idx]?.label || `音频输入 ${idx + 1}`
+    if (micSelection && micSelection === defaultMicId) {
+      return defaultMicLabel || '默认麦克风'
+    }
+    return ''
+  })()
+  const defaultMicStatus = !defaultMicId
+    ? '未设置'
+    : defaultMicMissing
+      ? '未检测到（使用时将直接报错）'
+      : '已连接'
 
   return (
     <main className="flex-1 overflow-y-auto bg-[var(--bg)] p-4 lg:p-8">
@@ -357,6 +432,121 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
             >
               {testing && <Loader2 className="size-4 animate-spin" aria-hidden />}
               保存并测试连接
+            </button>
+          </div>
+        </section>
+
+        {/* Default Microphone */}
+        <section className={cardClass}>
+          <h2 className="flex items-center gap-2 text-base font-bold">
+            <Mic className="size-4 text-[rgb(var(--acc))]" aria-hidden />
+            默认麦克风设置
+          </h2>
+          <p className="mt-1 text-xs text-[var(--faint)]">
+            设为固定默认后，每次进入调音器、入门或爬格子都会优先使用它；找不到时直接报错，不会静默回退到系统默认，也不会抹掉你的选择。临时切换其他设备不会覆盖这里的默认设置。
+          </p>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-[var(--muted)]">当前固定默认：</span>
+            <span className="font-semibold text-[var(--text)]">
+              {defaultMicId ? defaultMicLabel || '默认麦克风' : '未设置'}
+            </span>
+            <span
+              className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                !defaultMicId
+                  ? 'border-[var(--border)] bg-[var(--sunken)] text-[var(--faint)]'
+                  : defaultMicMissing
+                    ? 'border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300'
+                    : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
+              }`}
+            >
+              {defaultMicStatus}
+            </span>
+          </div>
+
+          {micError && (
+            <p className="mt-3 rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-500">
+              {micError}
+            </p>
+          )}
+
+          {micLabelsMissing && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 px-3 py-2 text-xs text-[var(--muted)]">
+              <span>系统尚未授予麦克风权限，设备可能没有名称。</span>
+              <button
+                type="button"
+                disabled={micBusy}
+                onClick={() => void handleDetectMicPermission()}
+                className="rounded-lg bg-[rgb(var(--acc))] px-2.5 py-1 font-semibold text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {micBusy ? '检测中…' : '点击检测权限并刷新'}
+              </button>
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <div className="min-w-52 flex-1">
+              <AppSelect
+                value={micSelection}
+                options={[
+                  ...(defaultMicMissing
+                    ? [
+                        {
+                          value: defaultMicId,
+                          label: `${defaultMicLabel || '默认麦克风'}（未连接）`,
+                          description: '已设为固定默认麦克风',
+                          disabled: false,
+                        },
+                      ]
+                    : []),
+                  ...micDevices.map((d, i) => ({
+                    value: d.deviceId,
+                    label: d.label || `音频输入 ${i + 1}`,
+                    description:
+                      d.deviceId === defaultMicId ? '已设为固定默认麦克风' : undefined,
+                  })),
+                ]}
+                onChange={(v) => setMicSelection(v)}
+                placeholder="请选择麦克风"
+                ariaLabel="麦克风设备"
+                size="md"
+                className="w-full"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={!micSelection || micBusy}
+              onClick={() => {
+                if (!micSelection) return
+                const label = micSelectionLabel || '音频输入'
+                setDefaultMicId(micSelection)
+                setDefaultMicLabel(label)
+                saveDefaultInputDevice(micSelection, label)
+              }}
+              className="rounded-xl bg-[rgb(var(--acc))] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+            >
+              设为默认
+            </button>
+            <button
+              type="button"
+              disabled={!defaultMicId}
+              onClick={() => {
+                setDefaultMicId('')
+                setDefaultMicLabel('')
+                setMicSelection('')
+                clearDefaultInputDevice()
+              }}
+              className="rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-4 py-2 text-xs font-semibold text-[var(--muted)] hover:bg-[var(--track)] disabled:opacity-50"
+            >
+              取消默认
+            </button>
+            <button
+              type="button"
+              onClick={() => void refreshMicDevices()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-3.5 py-2 text-xs font-semibold text-[var(--text)] hover:bg-[var(--track)]"
+            >
+              <RefreshCw className="size-3.5" aria-hidden />
+              刷新设备
             </button>
           </div>
         </section>

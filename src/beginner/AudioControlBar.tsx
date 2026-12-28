@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { AudioInputDevice, AudioOutputDevice, InputChannelMode, MonitorToneMode } from '@/audio/input'
 import type { LivePitchSnapshot } from '@/audio/realtimeTracker'
 import { midiToNoteName } from '@/beginner/lessons'
+import AppSelect from '@/components/AppSelect'
 
 interface AudioControlBarProps {
   devices: AudioInputDevice[]
@@ -34,6 +35,10 @@ interface AudioControlBarProps {
   onMonitorVolumeChange: (v: number) => void
   onMonitorToneChange: (t: MonitorToneMode) => void
   onDeviceChange: (deviceId: string) => void
+  defaultDeviceId?: string
+  defaultDeviceLabel?: string
+  onSetDefaultDevice?: (deviceId: string, label: string) => void
+  onClearDefaultDevice?: () => void
   onOutputDeviceChange: (sinkId: string) => void
   onTestOutputSound: () => void
   onChannelModeChange: (mode: InputChannelMode) => void
@@ -79,6 +84,10 @@ export default function AudioControlBar({
   onMonitorVolumeChange,
   onMonitorToneChange,
   onDeviceChange,
+  defaultDeviceId = '',
+  defaultDeviceLabel = '',
+  onSetDefaultDevice,
+  onClearDefaultDevice,
   onOutputDeviceChange,
   onTestOutputSound,
   onChannelModeChange,
@@ -97,6 +106,7 @@ export default function AudioControlBar({
     if (!showTune) return
     const onPointerDown = (e: PointerEvent) => {
       if (latencyCalibHits !== null) return
+      if ((e.target as Element | null)?.closest('[data-app-select-menu="true"]')) return
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setShowTune(false)
       }
@@ -117,6 +127,18 @@ export default function AudioControlBar({
     livePitch && expectedMidi !== null && livePitch.midi === expectedMidi
       ? Math.round(1200 * Math.log2(livePitch.frequency / (440 * Math.pow(2, (expectedMidi - 69) / 12))))
       : livePitch?.cents ?? 0
+
+  const defaultDeviceMissing = Boolean(
+    defaultDeviceId && !devices.some((d) => d.deviceId === defaultDeviceId),
+  )
+  const selectedDeviceIdx = devices.findIndex((d) => d.deviceId === deviceId)
+  const selectedDeviceLabel = deviceId
+    ? selectedDeviceIdx >= 0
+      ? devices[selectedDeviceIdx]?.label || `音频输入 ${selectedDeviceIdx + 1}`
+      : deviceId === defaultDeviceId
+        ? defaultDeviceLabel || '默认麦克风'
+        : deviceLabel || '音频输入'
+    : ''
 
   return (
     <div ref={wrapRef} className="relative">
@@ -252,19 +274,68 @@ export default function AudioControlBar({
           )}
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <select
-              value={deviceId}
-              aria-label="音频输入设备"
-              onChange={(e) => onDeviceChange(e.target.value)}
-              className="min-w-40 flex-1 rounded-lg border border-[var(--border)] bg-[var(--sunken)] px-2 py-1.5 text-xs text-[var(--text)]"
-            >
-              <option value="">默认输入设备</option>
-              {devices.map((d, i) => (
-                <option key={`${d.deviceId}-${i}`} value={d.deviceId}>
-                  {d.label || `音频输入 ${i + 1}`}
-                </option>
-              ))}
-            </select>
+            <div className="min-w-40 flex-1">
+              <AppSelect
+                value={deviceId}
+                options={[
+                  { value: '', label: '默认输入设备' },
+                  ...(defaultDeviceMissing
+                    ? [
+                        {
+                          value: defaultDeviceId,
+                          label: `${defaultDeviceLabel || '默认麦克风'}（未连接）`,
+                          description: '已设为固定默认麦克风',
+                          disabled: false,
+                        },
+                      ]
+                    : []),
+                  ...devices.map((d, i) => ({
+                    value: d.deviceId,
+                    label: d.label || `音频输入 ${i + 1}`,
+                    description:
+                      d.deviceId === defaultDeviceId ? '已设为固定默认麦克风' : undefined,
+                  })),
+                ]}
+                onChange={(v) => onDeviceChange(v)}
+                ariaLabel="音频输入设备"
+                size="sm"
+                className="w-full"
+              />
+            </div>
+
+            {onSetDefaultDevice && deviceId && deviceId !== defaultDeviceId && (
+              <button
+                type="button"
+                onClick={() => onSetDefaultDevice(deviceId, selectedDeviceLabel)}
+                title="将当前麦克风设为固定默认麦克风（之后找不到会直接报错，不会静默回退）"
+                className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--sunken)] px-2 py-1.5 text-xs font-medium text-[var(--muted)] hover:border-[rgb(var(--acc)/0.6)] hover:text-[rgb(var(--acc))]"
+              >
+                设为默认
+              </button>
+            )}
+            {onClearDefaultDevice && deviceId && deviceId === defaultDeviceId && (
+              <button
+                type="button"
+                onClick={onClearDefaultDevice}
+                title="点击取消固定默认麦克风"
+                className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2 py-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-300"
+              >
+                已设为默认 ×
+              </button>
+            )}
+            {!deviceId && defaultDeviceId && onClearDefaultDevice && (
+              <>
+                <span className="shrink-0 text-[11px] text-[var(--faint)]">默认未启用</span>
+                <button
+                  type="button"
+                  onClick={onClearDefaultDevice}
+                  title="取消已固定的默认麦克风"
+                  className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--sunken)] px-2 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-red-500"
+                >
+                  取消默认
+                </button>
+              </>
+            )}
 
             {channelCount >= 2 && (
               <div className="flex items-center rounded-lg border border-[var(--border)] bg-[var(--sunken)] p-0.5 text-xs">
@@ -285,6 +356,14 @@ export default function AudioControlBar({
               </div>
             )}
           </div>
+
+          {defaultDeviceId && (
+            <p className="mt-1.5 text-[11px] text-[var(--faint)]">
+              固定默认麦克风：{defaultDeviceLabel || '默认麦克风'}
+              {defaultDeviceMissing ? '（未连接，启动时将直接报错）' : ''}
+              {deviceId && deviceId !== defaultDeviceId ? ' · 当前临时使用其他设备，不会覆盖默认' : ''}
+            </p>
+          )}
 
           <div className="mt-3 flex flex-wrap items-center gap-4">
             <label className="flex items-center gap-2">
@@ -421,19 +500,22 @@ export default function AudioControlBar({
 
             <div className="flex flex-wrap items-center gap-2">
               {supportsOutputSelect && outputDevices.length > 0 && (
-                <select
-                  value={outputDeviceId}
-                  aria-label="输出设备（耳机/音箱）"
-                  onChange={(e) => onOutputDeviceChange(e.target.value)}
-                  className="min-w-40 flex-1 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2 py-1 text-xs text-[var(--text)]"
-                >
-                  <option value="">默认输出设备（系统耳机/扬声器）</option>
-                  {outputDevices.map((d, i) => (
-                    <option key={`${d.deviceId}-${i}`} value={d.deviceId}>
-                      {d.label || `输出设备 ${i + 1}`}
-                    </option>
-                  ))}
-                </select>
+                <div className="min-w-40 flex-1">
+                  <AppSelect
+                    value={outputDeviceId}
+                    options={[
+                      { value: '', label: '默认输出设备（系统耳机/扬声器）' },
+                      ...outputDevices.map((d, i) => ({
+                        value: d.deviceId,
+                        label: d.label || `输出设备 ${i + 1}`,
+                      })),
+                    ]}
+                    onChange={(v) => onOutputDeviceChange(v)}
+                    ariaLabel="输出设备（耳机/音箱）"
+                    size="sm"
+                    className="w-full"
+                  />
+                </div>
               )}
               <button
                 type="button"

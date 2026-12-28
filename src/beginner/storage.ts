@@ -2,9 +2,13 @@ import type { InputChannelMode, MonitorToneMode } from '@/audio/input'
 import type { EvalKind } from '@/beginner/lessons'
 import type { EvalReport } from '@/beginner/evaluation'
 
+export { formatMissingDefaultMicError } from '@/audio/input'
+
 const COMPLETED_KEY = 'guitarx.beginner.completed'
 const BPM_KEY = 'guitarx.beginner.bpm'
 const DEVICE_KEY = 'guitarx.inputDeviceId'
+export const DEFAULT_DEVICE_KEY = 'guitarx.defaultInputDeviceId'
+export const DEFAULT_DEVICE_LABEL_KEY = 'guitarx.defaultInputDeviceLabel'
 const OUTPUT_DEVICE_KEY = 'guitarx.outputDeviceId'
 const CHANNEL_KEY = 'guitarx.inputChannelMode'
 const GATE_KEY = 'guitarx.inputNoiseFloor'
@@ -89,6 +93,8 @@ export function saveLastLessonId(id: string): void {
 
 export function loadAudioPrefs(): {
   deviceId: string
+  defaultDeviceId: string
+  defaultDeviceLabel: string
   outputDeviceId: string
   channelMode: InputChannelMode
   noiseFloor: number
@@ -100,6 +106,8 @@ export function loadAudioPrefs(): {
 } {
   try {
     const deviceId = localStorage.getItem(DEVICE_KEY) ?? ''
+    const defaultDeviceId = localStorage.getItem(DEFAULT_DEVICE_KEY) ?? ''
+    const defaultDeviceLabel = localStorage.getItem(DEFAULT_DEVICE_LABEL_KEY) ?? ''
     const outputDeviceId = localStorage.getItem(OUTPUT_DEVICE_KEY) ?? ''
     const ch = localStorage.getItem(CHANNEL_KEY)
     const channelMode: InputChannelMode = ch === 'left' || ch === 'right' || ch === 'mix' ? ch : 'mix'
@@ -116,6 +124,8 @@ export function loadAudioPrefs(): {
     const monitorTone: MonitorToneMode = mt === 'raw' ? 'raw' : 'warm'
     return {
       deviceId,
+      defaultDeviceId,
+      defaultDeviceLabel,
       outputDeviceId,
       channelMode,
       noiseFloor,
@@ -128,6 +138,8 @@ export function loadAudioPrefs(): {
   } catch {
     return {
       deviceId: '',
+      defaultDeviceId: '',
+      defaultDeviceLabel: '',
       outputDeviceId: '',
       channelMode: 'mix',
       noiseFloor: 0.008,
@@ -140,9 +152,29 @@ export function loadAudioPrefs(): {
   }
 }
 
+export function saveDefaultInputDevice(deviceId: string, label: string): void {
+  try {
+    localStorage.setItem(DEFAULT_DEVICE_KEY, deviceId)
+    localStorage.setItem(DEFAULT_DEVICE_LABEL_KEY, label)
+  } catch {
+    // ignore
+  }
+}
+
+export function clearDefaultInputDevice(): void {
+  try {
+    localStorage.removeItem(DEFAULT_DEVICE_KEY)
+    localStorage.removeItem(DEFAULT_DEVICE_LABEL_KEY)
+  } catch {
+    // ignore
+  }
+}
+
 export function saveAudioPref(
   key:
     | 'device'
+    | 'defaultDevice'
+    | 'defaultDeviceLabel'
     | 'outputDevice'
     | 'channel'
     | 'gate'
@@ -156,6 +188,8 @@ export function saveAudioPref(
   try {
     const map = {
       device: DEVICE_KEY,
+      defaultDevice: DEFAULT_DEVICE_KEY,
+      defaultDeviceLabel: DEFAULT_DEVICE_LABEL_KEY,
       outputDevice: OUTPUT_DEVICE_KEY,
       channel: CHANNEL_KEY,
       gate: GATE_KEY,
