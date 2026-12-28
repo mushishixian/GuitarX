@@ -1,4 +1,4 @@
-import { ArrowRight, Check, X } from 'lucide-react'
+import { ArrowRight, Check, Grid3x3, X } from 'lucide-react'
 
 import {
   LESSONS,
@@ -7,6 +7,8 @@ import {
   type Lesson,
   type LessonKind,
 } from '@/beginner/lessons'
+import { computeDailyStats } from '@/spider/diagnostics'
+import { loadSpiderHistory, loadSpiderPrefs } from '@/spider/storage'
 
 interface CourseDrawerProps {
   open: boolean
@@ -16,6 +18,7 @@ interface CourseDrawerProps {
   bpmByLesson: Record<string, number>
   switchBestMap: Record<string, number>
   onSelectLesson: (lesson: Lesson) => void
+  onOpenSpider?: () => void
 }
 
 const KIND_BADGE: Record<LessonKind, string> = {
@@ -34,6 +37,7 @@ export default function CourseDrawer({
   bpmByLesson,
   switchBestMap,
   onSelectLesson,
+  onOpenSpider,
 }: CourseDrawerProps) {
   if (!open) return null
 
@@ -41,6 +45,7 @@ export default function CourseDrawer({
   const doneCount = mainline.filter((l) => completedLessons.includes(l.id)).length
   const pct = Math.round((doneCount / Math.max(1, mainline.length)) * 100)
   const nextRec = getNextRecommendedLesson(completedLessons)
+  const spiderStats = computeDailyStats(loadSpiderHistory(), loadSpiderPrefs().dailyGoal)
 
   return (
     <div className="fixed inset-0 z-50 flex">
@@ -94,6 +99,24 @@ export default function CourseDrawer({
             >
               继续下一推荐课：{nextRec.title}
               <ArrowRight className="size-3.5" aria-hidden />
+            </button>
+          )}
+          {onOpenSpider && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenSpider()
+                onClose()
+              }}
+              className="mt-2 flex w-full items-center justify-between rounded-xl border border-[rgb(var(--acc)/0.35)] bg-[rgb(var(--acc)/0.08)] px-3 py-2 text-left transition-colors hover:bg-[rgb(var(--acc)/0.14)]"
+            >
+              <span className="flex items-center gap-2 text-xs font-semibold text-[rgb(var(--acc))]">
+                <Grid3x3 className="size-4" aria-hidden />
+                每日必修 · 爬格子专项与评估
+              </span>
+              <span className="rounded-full bg-[var(--panel)] px-2 py-0.5 text-[10px] font-bold tabular-nums text-[var(--muted)]">
+                今日 {spiderStats.todayRuns}/{spiderStats.dailyGoal}
+              </span>
             </button>
           )}
         </div>

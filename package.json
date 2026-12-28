@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node scripts/test-note-tracking.mjs && node scripts/test-beginner-eval.mjs && node scripts/test-poly-detection.mjs && node scripts/test-ai-db.mjs",
+    "test": "node scripts/test-note-tracking.mjs && node scripts/test-beginner-eval.mjs && node scripts/test-poly-detection.mjs && node scripts/test-ai-db.mjs && node scripts/test-spider-eval.mjs",
     "setup:model": "node scripts/copy-basic-pitch-model.mjs",
     "preview": "vite preview",
     "tauri": "tauri"

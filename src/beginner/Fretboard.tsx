@@ -21,6 +21,8 @@ interface FretboardProps {
   detectedPositions?: DetectedMarker[]
   /** Optional indices flagged wrong/muted after an attempt. */
   errorIdxs?: Set<number>
+  /** Optional indices flagged for fret buzz / string bleed noise. */
+  buzzIdxs?: Set<number>
   /** Optional max fret shown (default 12). */
   maxFret?: number
 }
@@ -35,6 +37,7 @@ export default function Fretboard({
   showLeftFinger,
   detectedPositions,
   errorIdxs,
+  buzzIdxs,
   maxFret = 12,
 }: FretboardProps) {
   const W = 860
@@ -54,21 +57,19 @@ export default function Fretboard({
 
   const seenKeyState = new Map<
     string,
-    { note: PracticeNote; idx: number; isTarget: boolean; isDone: boolean; isError: boolean }
+    { note: PracticeNote; idx: number; isTarget: boolean; isDone: boolean; isError: boolean; isBuzz: boolean }
   >()
   notes.forEach((note, i) => {
     const isTarget = activeIdxs.length > 0 ? activeIdxs.includes(i) : i === targetIdx
     const isDone = activeIdxs.length === 0 && i < doneCount
     const isError = errorIdxs?.has(i) ?? false
+    const isBuzz = !isError && (buzzIdxs?.has(i) ?? false)
     const key = `${note.stringIdx}-${note.fret}`
     const prev = seenKeyState.get(key)
-    if (
-      !prev ||
-      isTarget ||
-      (!prev.isTarget && isError) ||
-      (!prev.isTarget && !prev.isError && !isDone && prev.isDone)
-    ) {
-      seenKeyState.set(key, { note, idx: i, isTarget, isDone, isError })
+    const priority = (s: { isTarget: boolean; isError: boolean; isBuzz: boolean; isDone: boolean }) =>
+      s.isTarget ? 4 : s.isError ? 3 : s.isBuzz ? 2 : !s.isDone ? 1 : 0
+    if (!prev || priority({ isTarget, isError, isBuzz, isDone }) > priority(prev)) {
+      seenKeyState.set(key, { note, idx: i, isTarget, isDone, isError, isBuzz })
     }
   })
 
@@ -191,10 +192,16 @@ export default function Fretboard({
       ))}
 
       {/* Exercise notes (deduplicated by position) */}
-      {[...seenKeyState.values()].map(({ note, idx, isTarget, isDone, isError }) => {
+      {[...seenKeyState.values()].map(({ note, idx, isTarget, isDone, isError, isBuzz }) => {
         const cx = noteX(note.fret)
         const cy = rowY(displayRowOf(note.stringIdx))
-        const fill = isError ? '#ef4444' : isDone && !isTarget ? '#10b981' : 'var(--acc-hex)'
+        const fill = isError
+          ? '#ef4444'
+          : isBuzz && !isTarget
+            ? '#f59e0b'
+            : isDone && !isTarget
+              ? '#10b981'
+              : 'var(--acc-hex)'
         const r = isTarget ? 21 : 14
         const lf = leftFingerFor(note, notes)
         return (
@@ -215,7 +222,7 @@ export default function Fretboard({
               cy={cy}
               r={r}
               style={{ fill }}
-              opacity={isTarget ? 1 : isError ? 0.95 : isDone ? 0.55 : 0.25}
+              opacity={isTarget ? 1 : isError || isBuzz ? 0.95 : isDone ? 0.55 : 0.25}
               stroke={isTarget ? '#ffffff' : undefined}
               strokeWidth={isTarget ? 2.5 : undefined}
             />
@@ -227,7 +234,7 @@ export default function Fretboard({
                 fontSize={isTarget ? 15 : 12}
                 fontWeight={isTarget ? '800' : '600'}
                 fill="#ffffff"
-                opacity={isTarget || isDone || isError ? 1 : 0.9}
+                opacity={isTarget || isDone || isError || isBuzz ? 1 : 0.9}
               >
                 {labelMode === 'note' ? midiToPcName(note.midi) : note.fret}
               </text>

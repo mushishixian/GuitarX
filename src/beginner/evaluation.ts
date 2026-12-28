@@ -28,6 +28,12 @@ export interface RecordedAttempt {
   sustainMs: number
   /** Rough fret-buzz / noise ratio (0..1). */
   buzzRatio: number
+  /** Max extraneous non-harmonic string energy relative to played fundamental (0..1). */
+  bleedRatio?: number
+  /** MIDI of loudest unwanted ringing string when bleedRatio >= 0.30, else null. */
+  bleedMidi?: number | null
+  /** Lowest pitch clarity observed during strong sustain body (0..1). */
+  minBodyClarity?: number
   /** Whether this attempt was scored as pitch-correct (within tolerance). */
   pitchOk: boolean
   /** Whether a wound-string 2nd harmonic was octave-folded. */
@@ -63,6 +69,13 @@ export interface NoteEvalRow {
   sustainRatio: number | null
   /** Whether transitioning from previous note crossed a string (spider) or changed chord (532132). */
   isBoundary: boolean
+  /** 0 = 6弦 (low E) .. 5 = 1弦 (high E). */
+  stringIdx?: number
+  fret?: number
+  buzzRatio?: number
+  bleedRatio?: number
+  bleedMidi?: number | null
+  noiseFlag?: 'clean' | 'buzz' | 'bleed' | 'muted' | 'wrong' | 'missed'
 }
 
 export interface FingerStat {
@@ -77,6 +90,31 @@ export interface FingerStat {
   avgTimingOffsetMs: number | null
   avgAbsCents: number | null
   avgSustainRatio: number | null
+  buzzCount: number
+  bleedCount: number
+}
+
+export interface StringAreaStat {
+  stringIdx: number
+  label: string
+  count: number
+  hitRate: number
+  buzzCount: number
+  bleedCount: number
+  mutedCount: number
+  wrongCount: number
+  avgClarity: number | null
+  avgRelDb: number | null
+  avgTimingOffsetMs: number | null
+  score: number
+}
+
+export interface CrossingStat {
+  fromStringIdx: number
+  toStringIdx: number
+  label: string
+  avgIoiMs: number
+  penaltyMs: number
 }
 
 export interface SpiderSpecificMetrics {
@@ -93,6 +131,14 @@ export interface SpiderSpecificMetrics {
   crossStringPenaltyMs: number | null
   weakestFinger: string | null
   worstTimingFinger: string | null
+  buzzCount: number
+  bleedCount: number
+  cleanNoteRate: number
+  avgBuzzRatio: number
+  stringStats: StringAreaStat[]
+  crossingStats: CrossingStat[]
+  weakestString: number | null
+  worstCrossing: CrossingStat | null
 }
 
 export interface F532132SpecificMetrics {
@@ -159,6 +205,12 @@ export interface StrumAttemptRecord {
   coverage: number
   mutedBassHit: boolean
   message: string
+}
+
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const
+
+function midiToName(midi: number): string {
+  return `${NOTE_NAMES[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -370,6 +422,12 @@ export function evaluateExercise(
         sustainMs: null,
         sustainRatio: null,
         isBoundary,
+        stringIdx: note.stringIdx,
+        fret: note.fret,
+        buzzRatio: 0,
+        bleedRatio: 0,
+        bleedMidi: null,
+        noiseFlag: 'missed',
       }
     }
 
@@ -383,6 +441,24 @@ export function evaluateExercise(
     } else {
       correctNotes++
     }
+
+    const buzzRatio = Math.round((att.buzzRatio ?? 0) * 100) / 100
+    const bleedRatio = Math.round((att.bleedRatio ?? 0) * 100) / 100
+    const bleedMidi = att.bleedMidi ?? null
+    const hasBuzz =
+      buzzRatio >= 0.25 ||
+      (att.minBodyClarity !== undefined && att.minBodyClarity < 0.72 && att.clarity < 0.84)
+    const hasBleed = bleedRatio >= 0.3
+    const noiseFlag: NoteEvalRow['noiseFlag'] =
+      status === 'wrong_pitch'
+        ? 'wrong'
+        : status === 'muted'
+          ? 'muted'
+          : hasBuzz
+            ? 'buzz'
+            : hasBleed
+              ? 'bleed'
+              : 'clean'
 
     const stepBeats = expectedStepBeats(i)
     const expectedSlotMs = stepBeats * secPerBeat * 1000
@@ -428,6 +504,12 @@ export function evaluateExercise(
       sustainMs: att.sustainMs,
       sustainRatio: sustainRatio !== null ? Math.round(sustainRatio * 100) / 100 : null,
       isBoundary,
+      stringIdx: note.stringIdx,
+      fret: note.fret,
+      buzzRatio,
+      bleedRatio,
+      bleedMidi,
+      noiseFlag,
     }
   })
 
@@ -478,6 +560,8 @@ export function evaluateExercise(
         avgTimingOffsetMs: fTiming !== null ? Math.round(fTiming) : null,
         avgAbsCents: fCents !== null ? Math.round(fCents * 10) / 10 : null,
         avgSustainRatio: fSus !== null ? Math.round(fSus * 100) / 100 : null,
+        buzzCount: fRows.filter((r) => r.noiseFlag === 'buzz').length,
+        bleedCount: fRows.filter((r) => r.noiseFlag === 'bleed').length,
       }
     })
     .filter((x): x is FingerStat => x !== null)
@@ -494,6 +578,93 @@ export function evaluateExercise(
     const crossStringPenaltyMs =
       sameStringIoiMs !== null && crossStringIoiMs !== null ? crossStringIoiMs - sameStringIoiMs : null
 
+    // Noise & cleanliness metrics
+    const buzzRows = rows.filter((r) => r.noiseFlag === 'buzz')
+    const bleedRows = rows.filter((r) => r.noiseFlag === 'bleed')
+    const buzzCount = buzzRows.length
+    const bleedCount = bleedRows.length
+    const cleanNoteCount = rows.filter((r) => r.noiseFlag === 'clean').length
+    const cleanNoteRate = totalNotes > 0 ? Math.round((cleanNoteCount / totalNotes) * 1000) / 1000 : 1
+    const buzzValues = rows
+      .filter((r) => r.status !== 'missed')
+      .map((r) => r.buzzRatio ?? 0)
+    const avgBuzzRatio = buzzValues.length
+      ? Math.round((mean(buzzValues) ?? 0) * 1000) / 1000
+      : 0
+
+    // Per-string health stats (ordered 6弦 0 .. 1弦 5)
+    const presentStrings = [...new Set(expected.map((n) => n.stringIdx))].sort((a, b) => a - b)
+    const stringStats: StringAreaStat[] = presentStrings.map((sIdx) => {
+      const sRows = rows.filter((r) => r.stringIdx === sIdx)
+      const sCorrect = sRows.filter((r) => r.status === 'correct').length
+      const sBuzz = sRows.filter((r) => r.noiseFlag === 'buzz').length
+      const sBleed = sRows.filter((r) => r.noiseFlag === 'bleed').length
+      const sMuted = sRows.filter((r) => r.status === 'muted').length
+      const sWrong = sRows.filter((r) => r.status === 'wrong_pitch').length
+      const sClarity = mean(sRows.map((r) => r.clarity).filter((x): x is number => x !== null))
+      const sRelDb = mean(sRows.map((r) => r.relDb).filter((x): x is number => x !== null))
+      const sTiming = mean(sRows.map((r) => r.timingOffsetMs).filter((x): x is number => x !== null))
+      const sAbsTiming = mean(
+        sRows
+          .map((r) => r.timingOffsetMs)
+          .filter((x): x is number => x !== null)
+          .map(Math.abs),
+      )
+      const sHitRate = sRows.length > 0 ? sCorrect / sRows.length : 0
+      const noisePenalty =
+        sRows.length > 0
+          ? ((sBuzz * 18 + sBleed * 14 + sMuted * 22 + sWrong * 18) / sRows.length)
+          : 0
+      const timingPenalty = sAbsTiming !== null ? Math.min(25, Math.max(0, (sAbsTiming - 18) * 0.35)) : 0
+      const clarityPart = sClarity !== null ? scoreClarity(sClarity) : 50
+      const score = Math.round(
+        clamp(sHitRate * 65 + clarityPart * 0.35 - noisePenalty - timingPenalty, 0, 100),
+      )
+      return {
+        stringIdx: sIdx,
+        label: `${6 - sIdx}弦`,
+        count: sRows.length,
+        hitRate: sHitRate,
+        buzzCount: sBuzz,
+        bleedCount: sBleed,
+        mutedCount: sMuted,
+        wrongCount: sWrong,
+        avgClarity: sClarity !== null ? Math.round(sClarity * 100) / 100 : null,
+        avgRelDb: sRelDb !== null ? Math.round(sRelDb * 10) / 10 : null,
+        avgTimingOffsetMs: sTiming !== null ? Math.round(sTiming) : null,
+        score,
+      }
+    })
+    const weakestString = stringStats.length
+      ? [...stringStats].sort((a, b) => a.score - b.score)[0].stringIdx
+      : null
+
+    // Cross-string pair stats
+    const crossingBuckets = new Map<string, { from: number; to: number; iois: number[] }>()
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i]
+      const prev = rows[i - 1]
+      if (!r.isBoundary || r.ioiMs === null || prev.stringIdx === undefined || r.stringIdx === undefined) continue
+      const key = `${prev.stringIdx}->${r.stringIdx}`
+      const existing = crossingBuckets.get(key)
+      if (existing) existing.iois.push(r.ioiMs)
+      else crossingBuckets.set(key, { from: prev.stringIdx, to: r.stringIdx, iois: [r.ioiMs] })
+    }
+    const crossingStats: CrossingStat[] = [...crossingBuckets.values()]
+      .map((b) => {
+        const avgIoiMs = Math.round(median(b.iois) ?? 0)
+        const penaltyMs = sameStringIoiMs !== null ? avgIoiMs - sameStringIoiMs : 0
+        return {
+          fromStringIdx: b.from,
+          toStringIdx: b.to,
+          label: `${6 - b.from}弦→${6 - b.to}弦`,
+          avgIoiMs,
+          penaltyMs,
+        }
+      })
+      .sort((a, b) => b.penaltyMs - a.penaltyMs)
+    const worstCrossing = crossingStats.length > 0 ? crossingStats[0] : null
+
     const weakest = [...fingerStats]
       .filter((f) => f.avgDb !== null)
       .sort((a, b) => a.avgDb! - b.avgDb!)[0]
@@ -508,6 +679,15 @@ export function evaluateExercise(
       opts.mode === 'speed'
         ? Math.round(scoreIoiCv(ioiCvPct) * 0.65 + scoreTimingAbs(meanAbsTimingMs) * 0.35)
         : scoreIoiCv(ioiCvPct)
+    const cleanlinessScore = Math.round(
+      clamp(
+        100 -
+          ((buzzCount * 1.0 + bleedCount * 0.85 + mutedNotes * 1.15) / Math.max(1, totalNotes)) * 120 -
+          avgBuzzRatio * 35,
+        10,
+        100,
+      ),
+    )
     const dynamicsScore = scoreStdDb(levelStdDb)
     const sustainScore = scoreSustain(avgSustainRatio)
     const crossingScore = scorePenaltyMs(crossStringPenaltyMs)
@@ -516,21 +696,28 @@ export function evaluateExercise(
       {
         key: 'pitch',
         label: '音准与清晰度',
-        weight: 0.25,
+        weight: 0.2,
         score: clamp(pitchClarityScore, 0, 100),
         detail: `命中 ${Math.round(hitRate * 100)}% · 平均偏差 ±${meanAbsCents ?? '--'} 音分 · 清晰度 ${avgClarity !== null ? Math.round(avgClarity * 100) + '%' : '--'}`,
       },
       {
         key: 'timing',
         label: '节奏稳定度',
-        weight: 0.3,
+        weight: 0.25,
         score: clamp(timingScore, 0, 100),
         detail: `间隔变异 ${ioiCvPct ?? '--'}%${meanAbsTimingMs !== null ? ` · 偏差 ±${meanAbsTimingMs}ms` : ''}`,
       },
       {
+        key: 'cleanliness',
+        label: '杂音与洁净度',
+        weight: 0.15,
+        score: cleanlinessScore,
+        detail: `干净率 ${Math.round(cleanNoteRate * 100)}% · 打品 ${buzzCount} · 串弦 ${bleedCount}`,
+      },
+      {
         key: 'dynamics',
         label: '力度均匀度',
-        weight: 0.2,
+        weight: 0.15,
         score: clamp(dynamicsScore, 0, 100),
         detail: `音量波动 ±${levelStdDb ?? '--'} dB`,
       },
@@ -564,10 +751,43 @@ export function evaluateExercise(
       crossStringPenaltyMs,
       weakestFinger: weakest?.finger ?? null,
       worstTimingFinger: worstTiming?.finger ?? null,
+      buzzCount,
+      bleedCount,
+      cleanNoteRate,
+      avgBuzzRatio,
+      stringStats,
+      crossingStats,
+      weakestString,
+      worstCrossing,
     }
 
     // Targeted coaching
-    if (crossStringPenaltyMs !== null && crossStringPenaltyMs > 45) {
+    if (buzzCount > 0) {
+      const spots = buzzRows
+        .slice(0, 4)
+        .map((r) => `${6 - (r.stringIdx ?? 0)}弦${r.fret ?? ''}品(${r.finger})`)
+        .join('、')
+      coaching.push(
+        `检测到 ${buzzCount} 处打品/杂音（${spots}）：指尖尽量紧贴金属品丝后方垂直按弦，不要按在品格太靠左的位置。`,
+      )
+    }
+    if (bleedCount > 0) {
+      const spots = bleedRows
+        .slice(0, 4)
+        .map((r) => {
+          const offender = r.bleedMidi !== null && r.bleedMidi !== undefined ? `余音${midiToName(r.bleedMidi)}` : '邻弦余音'
+          return `${6 - (r.stringIdx ?? 0)}弦${r.fret ?? ''}品(${offender})`
+        })
+        .join('、')
+      coaching.push(
+        `检测到 ${bleedCount} 处串弦/余音杂音（${spots}）：换弦时用右手掌根轻靠低音弦，或左手食指轻触邻弦做好止音。`,
+      )
+    }
+    if (worstCrossing && worstCrossing.penaltyMs > 45) {
+      coaching.push(
+        `跨弦明显卡顿（${worstCrossing.label} 比同弦慢 ${worstCrossing.penaltyMs}ms）：换弦时提前半拍预备下一根落指，动作不要抬高。`,
+      )
+    } else if (crossStringPenaltyMs !== null && crossStringPenaltyMs > 45) {
       coaching.push(`跨弦明显卡顿（比同弦慢 ${crossStringPenaltyMs}ms）：换弦时提前半拍预备第一根落指，动作不要抬高。`)
     }
     if (weakest && weakest.relDb !== null && weakest.relDb < -2.2) {
@@ -587,7 +807,7 @@ export function evaluateExercise(
       coaching.push(`整体节奏波动偏大（变异系数 ${ioiCvPct}%）：建议降 10 BPM 开着节拍评估稳住等距颗粒感。`)
     }
     if (coaching.length === 0) {
-      coaching.push('非常扎实！四指均匀度和节奏都非常稳定，可以尝试提升 8–10 BPM 或切换 1-3-2-4 / 1-4-2-3 进阶。')
+      coaching.push('非常扎实！音准、杂音控制、四指均匀度和节奏都非常稳定，可以尝试提升 8–10 BPM 或切换 1-3-2-4 / 1-4-2-3 / 1-2-4-3 进阶。')
     }
   } else {
     // 532132 fingerpicking evaluation

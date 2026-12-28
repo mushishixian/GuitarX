@@ -6,7 +6,7 @@
  * (fed by AudioWorklet chunks) and in Node unit tests.
  */
 import { detectPitch, fastWindowSize, frequencyToPitch } from './pitch.ts'
-import { detectPolyOnsetPitch } from './polyDetector.ts'
+import { detectPolyOnsetPitch, goertzelMagnitude } from './polyDetector.ts'
 
 export interface TrackedNoteOnset {
   /** Monotonic note event ID for pairing with finalize events. */
@@ -50,6 +50,12 @@ export interface TrackedNoteFinalize {
   avgClarity: number
   /** Fraction of note-body frames showing excessive HF noise / buzz (0..1). */
   buzzRatio: number
+  /** Max extraneous non-harmonic string energy relative to played fundamental (0..1). */
+  bleedRatio: number
+  /** MIDI of loudest unwanted ringing string when bleedRatio >= 0.30, else null. */
+  bleedMidi: number | null
+  /** Lowest pitch clarity observed during strong sustain body (0..1). */
+  minBodyClarity: number
 }
 
 export interface LivePitchSnapshot {
@@ -98,9 +104,22 @@ interface PendingNote {
   expectedMidiAtOnset: number | null
   preBuf: Float32Array | null
   preRms: number
+  committedFreq: number | null
+  committedMidi: number | null
+  prevNoteMidi: number | null
+  minBodyClarity: number
+  bleedChecked: boolean
+  bleedRatio: number
+  bleedMidi: number | null
 }
 
 const RING_SIZE = 24576
+const OPEN_STRING_MIDIS = [40, 45, 50, 55, 59, 64] as const
+
+function cleanHfCeiling(freqHz: number, sampleRate: number): number {
+  const base = (2 * Math.PI * Math.max(70, Math.min(1200, freqHz))) / Math.max(8000, sampleRate)
+  return Math.min(0.42, 0.055 + 3.4 * base)
+}
 
 function rmsToDb(rms: number): number {
   return rms > 1e-6 ? 20 * Math.log10(rms) : -120
@@ -127,6 +146,7 @@ export class RealtimeGuitarTracker {
   private nextId = 1
   private active: PendingNote | null = null
   private expectedMidi: number | null = null
+  private prevCommittedMidi: number | null = null
   private lastLive: LivePitchSnapshot | null = null
   private liveMissCount = 0
   private liveSamplesSinceEval = 0
@@ -204,6 +224,7 @@ export class RealtimeGuitarTracker {
     this.smoothedRms = 0
     this.lastOnsetSec = -10
     this.active = null
+    this.prevCommittedMidi = null
     this.lastLive = null
     this.liveMissCount = 0
     this.liveSamplesSinceEval = 0
@@ -333,6 +354,10 @@ export class RealtimeGuitarTracker {
         ? Math.round(1200 * Math.log2(medFreq / midiToFreq(note.expectedMidiAtOnset)))
         : mapped.cents
 
+    note.committedFreq = medFreq
+    note.committedMidi = bestMidi
+    this.prevCommittedMidi = bestMidi
+
     this.onOnset?.({
       id: note.id,
       onsetTimeSec: note.onsetTimeSec,
@@ -368,6 +393,9 @@ export class RealtimeGuitarTracker {
       peakRms: note.peakRms,
       avgClarity,
       buzzRatio,
+      bleedRatio: note.bleedRatio,
+      bleedMidi: note.bleedMidi,
+      minBodyClarity: note.minBodyClarity,
     })
   }
 
@@ -472,6 +500,13 @@ export class RealtimeGuitarTracker {
         expectedMidiAtOnset: this.expectedMidi,
         preBuf,
         preRms,
+        committedFreq: null,
+        committedMidi: null,
+        prevNoteMidi: this.prevCommittedMidi,
+        minBodyClarity: 1,
+        bleedChecked: false,
+        bleedRatio: 0,
+        bleedMidi: null,
       }
     }
 
@@ -573,19 +608,83 @@ export class RealtimeGuitarTracker {
           } else if (ageSec >= this.maxCommitSec) {
             this.emitCommit(note, chunkEndTimeSec, true)
           }
-        } else if (rms >= floor * 1.3) {
+        } else if (rms >= Math.max(floor * 1.4, note.peakRms * 0.12) && ageSec > 0.05) {
           note.bodyFrames++
-          // Excess HF relative to fundamental body suggests fret buzz / partial mute.
-          if (hf / Math.max(rms, 1e-6) > 0.65 && ageSec > 0.06) {
-            note.buzzFrames++
-          }
+          const hfRatio = hf / Math.max(rms, 1e-6)
+          const ceiling = cleanHfCeiling(note.committedFreq ?? 220, sampleRate)
           if (detected) {
+            note.minBodyClarity = Math.min(note.minBodyClarity, detected.clarity)
             note.claritySum += detected.clarity
             note.clarityCount++
+          }
+          const isClarityDrop =
+            ageSec >= 0.06 &&
+            ageSec <= 0.35 &&
+            rms >= Math.max(floor * 2.2, note.peakRms * 0.35) &&
+            (!detected || detected.clarity < 0.78)
+          if (hfRatio > ceiling || isClarityDrop) {
+            note.buzzFrames++
           }
         }
       } else if (!note.committed && ageSec >= this.maxCommitSec) {
         this.emitCommit(note, chunkEndTimeSec, true)
+      }
+
+      // Single-note string-bleed check once per sustain body via narrowband Goertzel.
+      if (
+        !this.polyphonicMode &&
+        !this.strumMode &&
+        note.committed &&
+        !note.bleedChecked &&
+        ageSec >= 0.085 &&
+        note.committedMidi !== null &&
+        note.committedFreq !== null &&
+        this.ringFilled >= 2048
+      ) {
+        note.bleedChecked = true
+        const winLen = this.ringFilled >= 4096 ? 4096 : 2048
+        const buf = this.copyTail(winLen)
+        let playedFreq = note.committedFreq
+        let f0Mag = goertzelMagnitude(buf, sampleRate, playedFreq)
+        // If strong neighbor-string bleed pulled monophonic pitchy to a sub-harmonic/other string,
+        // anchor the bleed reference to the expected pitch when it is genuinely ringing strongly.
+        if (note.expectedMidiAtOnset !== null && note.committedMidi !== note.expectedMidiAtOnset) {
+          const expFreq = midiToFreq(note.expectedMidiAtOnset)
+          const expMag = goertzelMagnitude(buf, sampleRate, expFreq)
+          if (expMag > 1e-4 && expMag >= f0Mag * 0.65) {
+            playedFreq = expFreq
+            f0Mag = expMag
+          }
+        }
+        if (f0Mag > 1e-4) {
+          const minFreqGap = (sampleRate / winLen) * 2.4
+          const candidateSet = new Set<number>(OPEN_STRING_MIDIS)
+          if (note.prevNoteMidi !== null) candidateSet.add(note.prevNoteMidi)
+          let maxRatio = 0
+          let worstMidi: number | null = null
+          for (const candMidi of candidateSet) {
+            const candFreq = midiToFreq(candMidi)
+            if (Math.abs(candFreq - playedFreq) < minFreqGap) continue
+            let isUpperHarmonic = false
+            for (const k of [2, 3, 4]) {
+              if (
+                Math.abs(1200 * Math.log2(candFreq / (playedFreq * k))) < 65 ||
+                Math.abs(candFreq - playedFreq * k) < minFreqGap
+              ) {
+                isUpperHarmonic = true
+                break
+              }
+            }
+            if (isUpperHarmonic) continue
+            const ratio = goertzelMagnitude(buf, sampleRate, candFreq) / f0Mag
+            if (ratio > maxRatio) {
+              maxRatio = ratio
+              worstMidi = candMidi
+            }
+          }
+          note.bleedRatio = Math.min(1, Math.round(maxRatio * 100) / 100)
+          note.bleedMidi = maxRatio >= 0.30 ? worstMidi : null
+        }
       }
 
       // Close note when decayed below floor for 80ms.

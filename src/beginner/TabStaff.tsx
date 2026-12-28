@@ -6,6 +6,7 @@ interface TabStaffProps {
   notes: PracticeNote[]
   activeIdx: number
   errorIdxs?: Set<number>
+  buzzIdxs?: Set<number>
   onSelectIdx?: (idx: number) => void
   /** Rolling beat position during metronome play-along. */
   playheadBeat?: number | null
@@ -30,6 +31,7 @@ export default function TabStaff({
   notes,
   activeIdx,
   errorIdxs,
+  buzzIdxs,
   onSelectIdx,
   playheadBeat = null,
   loopBarIdx = null,
@@ -322,7 +324,8 @@ export default function TabStaff({
             const row = 5 - note.stringIdx
             const isActive = i === activeIdx
             const isDone = i < activeIdx
-            const isError = errorIdxs?.has(i) ?? false
+            const isError = strumErrorIdxs ? false : (errorIdxs?.has(i) ?? false)
+            const isBuzz = !isError && (buzzIdxs?.has(i) ?? false)
             const b = note.barIdx ?? Math.floor(i / 4)
             const dimmed = loopBarIdx !== null && b !== loopBarIdx
             return (
@@ -340,12 +343,14 @@ export default function TabStaff({
                     ? 'z-10 scale-110 border-[rgb(var(--acc))] bg-[rgb(var(--acc))] text-white shadow-sm'
                     : isError
                       ? 'border-red-500 bg-red-500/90 text-white'
-                      : isDone
-                        ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                        : 'border-[var(--border)] bg-[var(--panel)] text-[var(--text)] hover:bg-[var(--sunken)]'
+                      : isBuzz
+                        ? 'border-amber-500 bg-amber-500/85 text-white'
+                        : isDone
+                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                          : 'border-[var(--border)] bg-[var(--panel)] text-[var(--text)] hover:bg-[var(--sunken)]'
                 }`}
                 style={{ left: x, top: stringTop(row) }}
-                title={`第${i + 1}音：${6 - note.stringIdx}弦${note.fret}品${note.finger ? ` (${note.finger})` : ''}`}
+                title={`第${i + 1}音：${6 - note.stringIdx}弦${note.fret}品${note.finger ? ` (${note.finger})` : ''}${isBuzz ? ' (杂音)' : ''}`}
               >
                 {note.fret}
               </button>

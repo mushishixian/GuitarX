@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AudioWaveform,
   BookOpen,
+  CalendarCheck2,
+  Flame,
+  Grid3x3,
   Guitar,
   Home,
   Layers,
@@ -20,25 +23,33 @@ import ArrangerPage from '@/pages/Arranger'
 import AudioDebugPage from '@/pages/AudioDebug'
 import BeginnerPage from '@/pages/Beginner'
 import SettingsPage from '@/pages/Settings'
+import SpiderWalkPage from '@/pages/SpiderWalk'
 import TunerPage from '@/pages/Tuner'
+import { computeDailyStats, summarizeCumulativeWeakZones } from '@/spider/diagnostics'
+import { loadSpiderHistory, loadSpiderPrefs } from '@/spider/storage'
 
-type ViewId = 'home' | 'beginner' | 'tuner' | 'arranger' | 'debug' | 'settings'
+type ViewId = 'home' | 'beginner' | 'spider' | 'tuner' | 'arranger' | 'debug' | 'settings'
 
 const panel = 'rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-5'
 
 function DashboardView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
   const completed = useMemo(() => loadCompleted(), [])
   const audioPrefs = useMemo(() => loadAudioPrefs(), [])
+  const spiderHistory = useMemo(() => loadSpiderHistory(), [])
+  const spiderPrefs = useMemo(() => loadSpiderPrefs(), [])
+  const spiderStats = useMemo(() => computeDailyStats(spiderHistory, spiderPrefs.dailyGoal), [spiderHistory, spiderPrefs.dailyGoal])
+  const spiderWeak = useMemo(() => summarizeCumulativeWeakZones(spiderHistory, 10), [spiderHistory])
   const nextLesson = useMemo(() => getNextRecommendedLesson(completed), [completed])
   const mainline = LESSONS.filter((l) => l.module <= 3)
   const doneCount = mainline.filter((l) => completed.includes(l.id)).length
   const pct = Math.round((doneCount / Math.max(1, mainline.length)) * 100)
+  const spiderGoalPct = Math.min(100, Math.round((spiderStats.todayRuns / spiderStats.dailyGoal) * 100))
 
   const quickTools: Array<{ label: string; desc: string; view: ViewId; icon: LucideIcon }> = [
+    { label: '每日爬格子', desc: `今日 ${spiderStats.todayRuns}/${spiderStats.dailyGoal} 轮 · 杂音检测`, view: 'spider', icon: Grid3x3 },
     { label: '智能调音器', desc: '每次练琴前先校对 6 根弦', view: 'tuner', icon: Music4 },
     { label: '继续入门课', desc: nextLesson.title, view: 'beginner', icon: BookOpen },
     { label: '谱面同步练习', desc: 'alphaTab 动态光标跟弹', view: 'arranger', icon: Layers },
-    { label: '声卡信号调试', desc: '波形、频谱与增益排查', view: 'debug', icon: AudioWaveform },
   ]
 
   return (
@@ -96,10 +107,60 @@ function DashboardView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
             </div>
           </section>
 
+          <section className={`${panel} flex flex-col justify-between`}>
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[rgb(var(--acc)/0.14)] px-2.5 py-0.5 text-xs font-semibold text-[rgb(var(--acc))]">
+                  <CalendarCheck2 className="size-3.5" aria-hidden />
+                  每日必修 · 爬格子打卡
+                </span>
+                {spiderStats.streakDays > 0 && (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600 dark:text-amber-300 tabular-nums">
+                    <Flame className="size-3.5" aria-hidden />
+                    连续 {spiderStats.streakDays} 天
+                  </span>
+                )}
+              </div>
+              <h2 className="mt-3 text-xl font-bold tabular-nums">
+                今日 {spiderStats.todayRuns} / {spiderStats.dailyGoal} 轮
+              </h2>
+              <p className="mt-1.5 text-sm leading-relaxed text-[var(--faint)]">{spiderWeak.summaryText}</p>
+
+              <div className="mt-4 flex items-center gap-3">
+                <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--track)]">
+                  <div
+                    className="h-full rounded-full bg-[rgb(var(--acc))] transition-all"
+                    style={{ width: `${spiderGoalPct}%` }}
+                  />
+                </div>
+                <span className="text-xs font-semibold tabular-nums text-[var(--muted)]">
+                  {spiderStats.todayBestScore !== null ? `今日最高 ${spiderStats.todayBestScore}分` : '尚未评估'}
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={() => onNavigate('spider')}
+                className="rounded-xl bg-[rgb(var(--acc))] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:opacity-90"
+              >
+                开始今日爬格子
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('debug')}
+                className="rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-4 py-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--track)]"
+              >
+                声卡调试
+              </button>
+            </div>
+          </section>
+
           <section className={panel}>
             <h2 className="text-base font-bold">快速入口</h2>
             <p className="mt-0.5 text-xs text-[var(--faint)]">
-              推荐节奏：先调音 → 跟弹学懂 → 稳拍验收 → 遇到无信号再看声卡调试
+              推荐节奏：先调音 → 每日爬格子热身 → 跟弹学懂入门课 → 稳拍验收
             </p>
             <div className="mt-4 grid grid-cols-2 gap-3">
               {quickTools.map((tool) => {
@@ -152,6 +213,7 @@ export default function App() {
 
   const navItems: Array<{ id: ViewId; icon: LucideIcon; label: string }> = [
     { id: 'beginner', icon: BookOpen, label: '吉他入门' },
+    { id: 'spider', icon: Grid3x3, label: '每日爬格子' },
     { id: 'tuner', icon: Music4, label: '调音器' },
     { id: 'arranger', icon: Layers, label: '谱面同步' },
     { id: 'debug', icon: AudioWaveform, label: '声卡调试' },
@@ -240,7 +302,12 @@ export default function App() {
               <AudioDebugPage />
             </div>
           ) : view === 'beginner' ? (
-            <BeginnerPage onOpenSettings={() => setView('settings')} />
+            <BeginnerPage
+              onOpenSettings={() => setView('settings')}
+              onOpenSpider={() => setView('spider')}
+            />
+          ) : view === 'spider' ? (
+            <SpiderWalkPage onOpenSettings={() => setView('settings')} />
           ) : view === 'arranger' ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               <ArrangerPage />
@@ -256,7 +323,7 @@ export default function App() {
 
         {/* Mobile Bottom Nav */}
         <nav className="flex shrink-0 items-center justify-around border-t border-[var(--border)] bg-[var(--panel)] px-1 py-1 md:hidden">
-          {navItems.filter((i) => i.id !== 'home').map((item) => {
+          {navItems.filter((i) => i.id !== 'home' && i.id !== 'debug').map((item) => {
             const Icon = item.icon
             const active = view === item.id
             return (

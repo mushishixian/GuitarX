@@ -104,7 +104,14 @@ export const ARP_PATTERNS: Array<{ id: ArpPatternId; label: string; beatsPerBar:
 ]
 
 // ── Spider Walk (爬格子) patterns ────────────────────────────────────────────
-export type SpiderPatternId = '1234-up' | '1234-round' | '4321-down' | '1324-cross' | '1423-pinky'
+export type SpiderPatternId =
+  | '1234-up'
+  | '1234-round'
+  | '4321-down'
+  | '1324-cross'
+  | '1423-pinky'
+  | '1243-ring-pinky'
+  | '2341-offset'
 
 export interface SpiderPatternDef {
   id: SpiderPatternId
@@ -156,19 +163,48 @@ export const SPIDER_PATTERNS: SpiderPatternDef[] = [
     order: [1, 4, 2, 3],
     strings: [0, 1, 2, 3, 4, 5],
   },
+  {
+    id: '1243-ring-pinky',
+    label: '1-2-4-3 弱指分离',
+    shortLabel: '1-2-4-3 弱指',
+    desc: '专项训练无名指与小指的独立切换，避免粘连打品',
+    order: [1, 2, 4, 3],
+    strings: [0, 1, 2, 3, 4, 5],
+  },
+  {
+    id: '2341-offset',
+    label: '2-3-4-1 错位起手',
+    shortLabel: '2-3-4-1 错位',
+    desc: '由中指起手、食指收尾，打破固定首拍依赖与换弦惯性',
+    order: [2, 3, 4, 1],
+    strings: [0, 1, 2, 3, 4, 5],
+  },
 ]
 
 export function buildSpiderNotes(
   patternId: SpiderPatternId,
   startFret: number,
   subdivision: 'quarter' | 'eighth',
+  customStrings?: readonly number[],
 ): PracticeNote[] {
   const def = SPIDER_PATTERNS.find((p) => p.id === patternId) ?? SPIDER_PATTERNS[0]
   const beatStep = subdivision === 'eighth' ? 0.5 : 1
   const out: PracticeNote[] = []
   let idx = 0
-  def.strings.forEach((stringIdx, barIdx) => {
-    const descending = patternId === '1234-round' && barIdx >= 6
+  let strings: readonly number[] = def.strings
+  let roundFlipIdx = 6
+  if (customStrings && customStrings.length > 0) {
+    if (patternId === '1234-round') {
+      strings = [...customStrings, ...customStrings.slice(0, -1).reverse()]
+      roundFlipIdx = customStrings.length
+    } else if (patternId === '4321-down') {
+      strings = [...customStrings].sort((a, b) => b - a)
+    } else {
+      strings = customStrings
+    }
+  }
+  strings.forEach((stringIdx, barIdx) => {
+    const descending = patternId === '1234-round' && barIdx >= roundFlipIdx
     const fingers = descending ? [4, 3, 2, 1] : def.order
     fingers.forEach((leftFinger, j) => {
       const fret = startFret + (leftFinger - 1)
@@ -1172,35 +1208,6 @@ export const LESSONS: Lesson[] = [
 
   // Stage 4: 专项体检与进阶
   {
-    id: 'eval-spider',
-    module: 4,
-    kind: 'single_note',
-    beatsPerBar: 4,
-    evalKind: 'spider',
-    title: '爬格子质量体检（1–4指）',
-    desc: '外接声卡 DI 专项体检：逐音评估音准清晰度、IOI 稳定度、力度均匀度、延音与跨弦卡顿。',
-    targetBpm: 72,
-    tips: [
-      '手指紧贴品丝后方按实，抬指越小越连贯',
-      '每弹完一个音等下一指落下再抬起（保留指法）',
-    ],
-    guide: {
-      purpose: '这是全指板左手指法独立性与耐力的“体检仪器”：帮你精确量化 1–4 指哪根手指力量弱、哪个指头抢拍、跨弦卡顿多少毫秒。',
-      whatYouLearn: [
-        '6 弦到 1 弦完整半音阶爬格子（1-2-3-4、4-3-2-1、1-3-2-4 跨指等）',
-        '读懂声学体检报告：节奏变异系数（IOI CV）、延音保持率、跨弦惩罚毫秒数',
-      ],
-      steps: [
-        '新手推荐默认「1-2-3-4 上行 · 5品 · 四分音符」，先用「稳拍验收」完整弹完一遍',
-        '看报告里的“教练诊断”与每指对比卡，针对弱指再切「1-4-2-3 小指」或「1-3-2-4 跨指」专项练',
-      ],
-      commonMistakes: [
-        '追求快而牺牲颗粒感与延音：宁可降 10 BPM 也要让每个音饱满响到下一拍',
-      ],
-      passCriteria: '综合评估得分 ≥ 75 分（B 级以上）',
-    },
-  },
-  {
     id: 's4-travis',
     module: 4,
     kind: 'arpeggio',
@@ -1264,5 +1271,5 @@ export function getNextRecommendedLesson(completedIds: string[]): Lesson {
   for (const l of LESSONS) {
     if (l.module <= 3 && !done.has(l.id)) return l
   }
-  return LESSONS.find((l) => l.id === 'eval-spider') ?? LESSONS[0]
+  return LESSONS.find((l) => l.id === 's3-arp-532132') ?? LESSONS[0]
 }

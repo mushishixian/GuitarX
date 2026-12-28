@@ -61,12 +61,10 @@ import {
   OPEN_MIDI,
   PATTERN_STARTS,
   SCALES,
-  SPIDER_PATTERNS,
   beatOf,
   build532132Notes,
   build53231323Notes,
   buildChordCheckNotes,
-  buildSpiderNotes,
   buildStrumEvents,
   buildTravisNotes,
   generateScaleNotes,
@@ -79,7 +77,6 @@ import {
   type PracticeMode,
   type PracticeNote,
   type ScaleId,
-  type SpiderPatternId,
   type StrumBeat,
   type TravisStepId,
 } from '@/beginner/lessons'
@@ -115,7 +112,13 @@ interface InlineFeedback {
   text: string
 }
 
-export default function BeginnerPage({ onOpenSettings }: { onOpenSettings?: () => void }) {
+export default function BeginnerPage({
+  onOpenSettings,
+  onOpenSpider,
+}: {
+  onOpenSettings?: () => void
+  onOpenSpider?: () => void
+}) {
   const initialPrefs = useMemo(() => loadAudioPrefs(), [])
   const [completedLessons, setCompletedLessons] = useState<string[]>(loadCompleted)
   const [selectedLessonId, setSelectedLessonId] = useState<string>(() => {
@@ -138,9 +141,6 @@ export default function BeginnerPage({ onOpenSettings }: { onOpenSettings?: () =
   const [guideExpanded, setGuideExpanded] = useState<boolean>(true)
 
   // Exercise sub-configurations
-  const [spiderPattern, setSpiderPattern] = useState<SpiderPatternId>('1234-up')
-  const [spiderStartFret, setSpiderStartFret] = useState<number>(5)
-  const [spiderSubdiv, setSpiderSubdiv] = useState<'quarter' | 'eighth'>('quarter')
   const [f532132Preset, setF532132Preset] = useState<F532132PresetId>('C-G-Am-Em')
   const [f532132RootBass, setF532132RootBass] = useState<boolean>(true)
   const [travisStep, setTravisStep] = useState<TravisStepId>('step1')
@@ -207,9 +207,6 @@ export default function BeginnerPage({ onOpenSettings }: { onOpenSettings?: () =
   const scale = SCALES.find((s) => s.id === scaleId) ?? SCALES[0]
 
   const fullNotes = useMemo<PracticeNote[]>(() => {
-    if (lesson.evalKind === 'spider') {
-      return buildSpiderNotes(spiderPattern, spiderStartFret, spiderSubdiv)
-    }
     if (lesson.evalKind === 'f532132') {
       return build532132Notes(f532132Preset, f532132RootBass)
     }
@@ -228,9 +225,6 @@ export default function BeginnerPage({ onOpenSettings }: { onOpenSettings?: () =
     return lesson.notes ?? []
   }, [
     lesson,
-    spiderPattern,
-    spiderStartFret,
-    spiderSubdiv,
     f532132Preset,
     f532132RootBass,
     travisStep,
@@ -260,10 +254,9 @@ export default function BeginnerPage({ onOpenSettings }: { onOpenSettings?: () =
   }, [fullStrumEvents, loopBarIdx])
 
   const evalHistoryKey = useMemo(() => {
-    if (lesson.evalKind === 'spider') return `spider:${spiderPattern}:${spiderSubdiv}`
     if (lesson.evalKind === 'f532132') return `f532132:${f532132Preset}`
     return lesson.id
-  }, [lesson, spiderPattern, spiderSubdiv, f532132Preset])
+  }, [lesson, f532132Preset])
 
   const filteredHistory = useMemo(
     () => evalHistory.filter((h) => h.key === evalHistoryKey),
@@ -1752,77 +1745,11 @@ export default function BeginnerPage({ onOpenSettings }: { onOpenSettings?: () =
           />
 
           {/* Optional 1-line sub-config strip */}
-          {(lesson.evalKind === 'spider' ||
-            lesson.evalKind === 'f532132' ||
+          {(lesson.evalKind === 'f532132' ||
             lesson.arp53231323 ||
             lesson.travisStage ||
             lesson.scale) && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--panel)]/80 px-3 py-2 text-xs">
-              {lesson.evalKind === 'spider' && (
-                <>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <span className="text-[var(--faint)]">指序：</span>
-                    {SPIDER_PATTERNS.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => {
-                          setSpiderPattern(p.id)
-                          resetSession()
-                        }}
-                        className={`rounded-md border px-2 py-0.5 ${
-                          spiderPattern === p.id
-                            ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
-                            : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
-                        }`}
-                      >
-                        {p.shortLabel}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <span className="text-[var(--faint)]">品位：</span>
-                    {[1, 3, 5, 7].map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        onClick={() => {
-                          setSpiderStartFret(f)
-                          resetSession()
-                        }}
-                        className={`rounded-md border px-2 py-0.5 tabular-nums ${
-                          spiderStartFret === f
-                            ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
-                            : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
-                        }`}
-                      >
-                        {f}品
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <span className="text-[var(--faint)]">拍值：</span>
-                    {([['quarter', '四分'], ['eighth', '八分']] as const).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => {
-                          setSpiderSubdiv(id)
-                          resetSession()
-                        }}
-                        className={`rounded-md border px-2 py-0.5 ${
-                          spiderSubdiv === id
-                            ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
-                            : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-
               {(lesson.evalKind === 'f532132' || lesson.arp53231323) && (
                 <>
                   <div className="flex flex-wrap items-center gap-1">
@@ -2628,6 +2555,7 @@ export default function BeginnerPage({ onOpenSettings }: { onOpenSettings?: () =
         bpmByLesson={bpmByLesson}
         switchBestMap={switchBestMap}
         onSelectLesson={selectLesson}
+        onOpenSpider={onOpenSpider}
       />
 
       {/* 4b. Slide-over AI Coach Drawer */}
