@@ -186,11 +186,52 @@ export function buildSpiderNotes(
   startFret: number,
   subdivision: 'quarter' | 'eighth',
   customStrings?: readonly number[],
+  options?: { fullNeck?: boolean },
 ): PracticeNote[] {
   const def = SPIDER_PATTERNS.find((p) => p.id === patternId) ?? SPIDER_PATTERNS[0]
   const beatStep = subdivision === 'eighth' ? 0.5 : 1
   const out: PracticeNote[] = []
   let idx = 0
+
+  if (options?.fullNeck) {
+    let fullStrings: readonly number[]
+    if (customStrings && customStrings.length > 0) {
+      fullStrings =
+        patternId === '4321-down' ? [...customStrings].sort((a, b) => b - a) : customStrings
+    } else if (patternId === '1234-round') {
+      // Snake full-neck keeps only the forward string pass per position.
+      fullStrings = def.strings.slice(0, 6)
+    } else {
+      fullStrings = def.strings
+    }
+    const positions = patternId === '4321-down' ? [9, 5, 1] : [1, 5, 9]
+    let barIdx = 0
+    positions.forEach((posStartFret, posIdx) => {
+      const fingers =
+        patternId === '1234-round' ? (posIdx === 1 ? [4, 3, 2, 1] : [1, 2, 3, 4]) : def.order
+      fullStrings.forEach((stringIdx) => {
+        fingers.forEach((leftFinger, j) => {
+          const fret = posStartFret + (leftFinger - 1)
+          out.push({
+            midi: OPEN_MIDI[stringIdx] + fret,
+            fret,
+            stringIdx,
+            leftFinger,
+            finger: idx % 2 === 0 ? 'i' : 'm',
+            beat: idx * beatStep,
+            voice: stringIdx <= 2 ? 'bass' : 'treble',
+            accent: j === 0,
+            barIdx,
+            slotLabel: `${leftFinger}`,
+          })
+          idx++
+        })
+        barIdx++
+      })
+    })
+    return out
+  }
+
   let strings: readonly number[] = def.strings
   let roundFlipIdx = 6
   if (customStrings && customStrings.length > 0) {

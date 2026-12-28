@@ -28,7 +28,7 @@ import {
 } from '@/audio/input'
 import { chooseDetectedPosition, pitchClass, pitchClassesFromSpectrum } from '@/audio/noteTracking'
 import { evaluateChordSpectrum } from '@/audio/polyDetector'
-import { playNotes } from '@/audio/playback'
+import { playNotes, stopNotes } from '@/audio/playback'
 import {
   RealtimeGuitarTracker,
   type LivePitchSnapshot,
@@ -370,6 +370,7 @@ export default function BeginnerPage({
     demoGenRef.current++
     demoTimersRef.current.forEach((t) => window.clearTimeout(t))
     demoTimersRef.current = []
+    stopNotes()
     setDemoIdxs([])
     setDemoPlaying(false)
   }, [])
@@ -1226,13 +1227,14 @@ export default function BeginnerPage({
   const handleBpmChange = useCallback(
     (next: number) => {
       const clamped = Math.max(40, Math.min(160, next))
+      if (demoPlaying) stopDemo()
       setBpm(clamped)
       bpmRef.current = clamped
       if (sessionActiveRef.current && modeRef.current === 'speed') {
         void startSession('speed')
       }
     },
-    [startSession],
+    [demoPlaying, startSession, stopDemo],
   )
 
   const playDemo = useCallback(() => {

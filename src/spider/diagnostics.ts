@@ -24,6 +24,7 @@ export interface SpiderDrillConfig {
   stringScope: StringScopeId
   customStrings?: number[]
   enableLoop?: boolean
+  fullNeck?: boolean
 }
 
 export interface WeakAreaRecommendation {
@@ -40,6 +41,7 @@ export interface WeakAreaRecommendation {
     customStrings?: number[]
     bpmDelta: number
     enableLoop: boolean
+    fullNeck?: boolean
   }
 }
 
@@ -52,6 +54,7 @@ export interface SpiderRunRecord {
   subdivision: 'quarter' | 'eighth'
   stringScope: StringScopeId
   customStrings?: number[]
+  fullNeck?: boolean
   mode: 'follow' | 'speed'
   bpm: number
   actualBpm: number | null
@@ -132,6 +135,7 @@ export function reportToRunRecord(
     subdivision: 'quarter' | 'eighth'
     stringScope: StringScopeId
     customStrings?: number[]
+    fullNeck?: boolean
   },
 ): SpiderRunRecord {
   const spiderMetrics = report.metrics.kind === 'spider' ? report.metrics : null
@@ -145,6 +149,7 @@ export function reportToRunRecord(
     subdivision: config.subdivision,
     stringScope: config.stringScope,
     customStrings: config.customStrings ? [...config.customStrings] : undefined,
+    fullNeck: config.fullNeck ? true : undefined,
     mode: report.mode,
     bpm: report.bpm,
     actualBpm: report.actualBpm,
@@ -181,11 +186,37 @@ export function reportToRunRecord(
 
 export function buildSpiderRecommendations(
   report: EvalReport,
-  currentConfig: { pattern: SpiderPatternId; startFret: number; bpm: number },
+  currentConfig: { pattern: SpiderPatternId; startFret: number; bpm: number; fullNeck?: boolean },
 ): WeakAreaRecommendation[] {
   if (report.metrics.kind !== 'spider') return []
   const m = report.metrics
   const recs: WeakAreaRecommendation[] = []
+  const isFullNeck = Boolean(currentConfig.fullNeck)
+  const neckStartForFret = (fret: number | null | undefined): number => {
+    if (fret === null || fret === undefined) return currentConfig.startFret
+    if (fret <= 4) return 1
+    if (fret <= 8) return 5
+    return 9
+  }
+  const firstProblemFret = (
+    flags: Array<NonNullable<EvalReport['rows'][number]['noiseFlag']>>,
+    stringIdxs?: number[],
+  ): number | undefined => {
+    const row = report.rows.find(
+      (r) =>
+        r.fret !== null &&
+        r.fret !== undefined &&
+        r.noiseFlag !== undefined &&
+        flags.includes(r.noiseFlag) &&
+        (stringIdxs === undefined || (r.stringIdx !== undefined && stringIdxs.includes(r.stringIdx))),
+    )
+    return row?.fret
+  }
+  const targetedStartFret = (
+    flags: Array<NonNullable<EvalReport['rows'][number]['noiseFlag']>>,
+    stringIdxs?: number[],
+  ): number =>
+    isFullNeck ? neckStartForFret(firstProblemFret(flags, stringIdxs) ?? firstProblemFret(flags)) : currentConfig.startFret
 
   // 1. Fret buzz / mute hotspot strings
   const buzzHotStrings = m.stringStats
@@ -203,11 +234,12 @@ export function buildSpiderRecommendations(
       actionLabel: `强化 ${labels}`,
       drill: {
         pattern: '1234-up',
-        startFret: currentConfig.startFret,
+        startFret: targetedStartFret(['buzz', 'muted'], targetStrings),
         stringScope: 'custom',
         customStrings: targetStrings,
         bpmDelta: -10,
         enableLoop: true,
+        fullNeck: false,
       },
     })
   }
@@ -231,11 +263,12 @@ export function buildSpiderRecommendations(
       actionLabel: '止音专项练',
       drill: {
         pattern: currentConfig.pattern,
-        startFret: currentConfig.startFret,
+        startFret: targetedStartFret(['bleed'], pair),
         stringScope: 'custom',
         customStrings: pair,
         bpmDelta: -8,
         enableLoop: true,
+        fullNeck: false,
       },
     })
   }
@@ -243,6 +276,12 @@ export function buildSpiderRecommendations(
   // 3. Worst cross-string transition
   if (m.worstCrossing && m.worstCrossing.penaltyMs > 40) {
     const pair = [m.worstCrossing.fromStringIdx, m.worstCrossing.toStringIdx]
+    const crossingRow = report.rows.find(
+      (r, i) =>
+        i > 0 &&
+        report.rows[i - 1].stringIdx === m.worstCrossing!.fromStringIdx &&
+        r.stringIdx === m.worstCrossing!.toStringIdx,
+    )
     recs.push({
       id: 'rec-crossing',
       severity: m.worstCrossing.penaltyMs > 80 ? 'high' : 'medium',
@@ -252,11 +291,12 @@ export function buildSpiderRecommendations(
       actionLabel: `循环 ${m.worstCrossing.label}`,
       drill: {
         pattern: currentConfig.pattern === '1234-round' ? '1234-up' : currentConfig.pattern,
-        startFret: currentConfig.startFret,
+        startFret: isFullNeck ? neckStartForFret(crossingRow?.fret) : currentConfig.startFret,
         stringScope: 'custom',
         customStrings: pair,
         bpmDelta: -5,
         enableLoop: true,
+        fullNeck: false,
       },
     })
   }
@@ -282,10 +322,13 @@ export function buildSpiderRecommendations(
       actionLabel: `切到 ${drillPattern.split('-')[0]} 强化`,
       drill: {
         pattern: drillPattern,
-        startFret: Math.min(7, currentConfig.startFret),
+        startFret: isFullNeck
+          ? neckStartForFret(report.rows.find((r) => r.finger === weakestFingerObj.finger)?.fret)
+          : Math.min(7, currentConfig.startFret),
         stringScope: 'all',
         bpmDelta: -10,
         enableLoop: false,
+        fullNeck: false,
       },
     })
   } else if (weakFingerBuzz && (weakFingerBuzz.buzzCount ?? 0) >= 2) {
@@ -304,10 +347,16 @@ export function buildSpiderRecommendations(
       actionLabel: '切到弱指专项',
       drill: {
         pattern: drillPattern,
-        startFret: currentConfig.startFret,
+        startFret: isFullNeck
+          ? neckStartForFret(
+              report.rows.find((r) => r.finger === weakFingerBuzz.finger && r.noiseFlag === 'buzz')?.fret ??
+                firstProblemFret(['buzz', 'muted']),
+            )
+          : currentConfig.startFret,
         stringScope: 'all',
         bpmDelta: -8,
         enableLoop: false,
+        fullNeck: false,
       },
     })
   }
@@ -326,11 +375,12 @@ export function buildSpiderRecommendations(
       actionLabel: `单练 ${pair.map((s) => `${6 - s}弦`).join('–')}`,
       drill: {
         pattern: '1234-up',
-        startFret: currentConfig.startFret,
+        startFret: targetedStartFret(['buzz', 'bleed', 'muted', 'wrong', 'missed'], pair),
         stringScope: 'custom',
         customStrings: pair,
         bpmDelta: -5,
         enableLoop: true,
+        fullNeck: false,
       },
     })
   }
@@ -350,6 +400,7 @@ export function buildSpiderRecommendations(
         stringScope: 'all',
         bpmDelta: -10,
         enableLoop: false,
+        fullNeck: isFullNeck,
       },
     })
   }
@@ -369,6 +420,7 @@ export function buildSpiderRecommendations(
         stringScope: 'all',
         bpmDelta: 5,
         enableLoop: false,
+        fullNeck: isFullNeck,
       },
     })
   }
@@ -546,6 +598,7 @@ export function summarizeCumulativeWeakZones(
         customStrings: uniqueSorted(topWeakStrings),
         bpmDelta: -5,
         enableLoop: true,
+        fullNeck: false,
       }
     : {
         pattern: drillPattern,
@@ -553,6 +606,7 @@ export function summarizeCumulativeWeakZones(
         stringScope: 'all',
         bpmDelta: 0,
         enableLoop: false,
+        fullNeck: Boolean(recent[recent.length - 1].fullNeck),
       }
 
   return {

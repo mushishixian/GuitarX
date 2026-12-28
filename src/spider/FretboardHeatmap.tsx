@@ -7,6 +7,7 @@ interface FretboardHeatmapProps {
   report: EvalReport
   startFret: number
   onDrillString?: (stringIdx: number) => void
+  fullNeck?: boolean
 }
 
 const STRING_ORDER = [5, 4, 3, 2, 1, 0] as const // top 1弦 (e) -> bottom 6弦 (E)
@@ -82,9 +83,115 @@ export default function FretboardHeatmap({
   report,
   startFret,
   onDrillString,
+  fullNeck,
 }: FretboardHeatmapProps) {
   const stringStats = report.metrics.kind === 'spider' ? report.metrics.stringStats : []
   const statByString = new Map(stringStats.map((s) => [s.stringIdx, s]))
+  const rowFrets = report.rows
+    .map((r) => r.fret)
+    .filter((f): f is number => typeof f === 'number')
+  const fretSpan = rowFrets.length ? Math.max(...rowFrets) - Math.min(...rowFrets) + 1 : 0
+  const isFullNeck = Boolean(fullNeck) || fretSpan > 4
+
+  if (isFullNeck) {
+    const allFrets = Array.from({ length: 12 }, (_, i) => i + 1)
+    return (
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/35 p-3">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="text-xs font-semibold text-[var(--text)]">指板薄弱区热力图（全指板 1弦→6弦 × 1–12品）</h4>
+            <p className="text-[11px] text-[var(--faint)]">一眼定位哪根弦、哪个品格容易打品、串弦或闷音</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--faint)]">
+            <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-emerald-500/70" />干净</span>
+            <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-amber-500/80" />打品/串弦</span>
+            <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-orange-500/80" />闷音</span>
+            <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-red-500/80" />错音/漏弹</span>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <div className="min-w-[820px] space-y-1.5">
+            <div className="grid grid-cols-[64px_repeat(12,minmax(44px,1fr))_118px] items-center gap-1.5 px-1 text-[11px] font-medium text-[var(--faint)]">
+              <span>琴弦</span>
+              {allFrets.map((f) => (
+                <span key={f} className="text-center tabular-nums">{f}品</span>
+              ))}
+              <span className="text-right">健康分 / 单练</span>
+            </div>
+
+            {STRING_ORDER.map((sIdx) => {
+              const stat = statByString.get(sIdx)
+              const hasString = stat !== undefined
+              return (
+                <div
+                  key={sIdx}
+                  className={`grid grid-cols-[64px_repeat(12,minmax(44px,1fr))_118px] items-center gap-1.5 ${
+                    hasString ? '' : 'opacity-45'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2 py-1.5 text-xs font-bold">
+                    <span>{6 - sIdx}弦</span>
+                    <span className="text-[10px] font-normal text-[var(--faint)]">{STRING_TAG[sIdx]}</span>
+                  </div>
+
+                  {allFrets.map((fret) => {
+                    const matched = report.rows.filter((r) => r.stringIdx === sIdx && r.fret === fret)
+                    const st = cellStyle(matched)
+                    const tooltip = matched.length
+                      ? matched
+                          .map(
+                            (r) =>
+                              `${6 - sIdx}弦${r.fret ?? fret}品 (${r.finger}) · ${st.label}` +
+                              ` · 清晰度 ${r.clarity !== null ? Math.round(r.clarity * 100) + '%' : '--'}` +
+                              ` · 音量 ${r.relDb !== null ? (r.relDb > 0 ? '+' : '') + r.relDb + 'dB' : '--'}` +
+                              ` · 偏差 ${r.timingOffsetMs !== null ? (r.timingOffsetMs > 0 ? '+' : '') + r.timingOffsetMs + 'ms' : '--'}` +
+                              (r.buzzRatio ? ` · 杂音比 ${Math.round(r.buzzRatio * 100)}%` : ''),
+                          )
+                          .join('\n')
+                      : `${6 - sIdx}弦 ${fret}品 未包含在本轮练习中`
+                    return (
+                      <div
+                        key={fret}
+                        title={tooltip}
+                        className={`flex flex-col items-center justify-center rounded-lg border px-1 py-1 text-center transition-colors ${st.cls}`}
+                      >
+                        <span className="text-[10px] font-bold leading-tight">{st.label}</span>
+                        <span className="mt-0.5 text-[9px] leading-tight opacity-85 tabular-nums">{st.sub}</span>
+                      </div>
+                    )
+                  })}
+
+                  <div className="flex items-center justify-end gap-1.5">
+                    {stat ? (
+                      <>
+                        <span className={`rounded-md px-1.5 py-1 text-[11px] font-bold tabular-nums ${stringScoreBadge(stat.score)}`}>
+                          {stat.score}分
+                        </span>
+                        {onDrillString && (
+                          <button
+                            type="button"
+                            onClick={() => onDrillString(sIdx)}
+                            className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--muted)] hover:border-[rgb(var(--acc)/0.6)] hover:text-[rgb(var(--acc))]"
+                            title={`单独循环强化 ${6 - sIdx}弦`}
+                          >
+                            <Crosshair className="size-3" aria-hidden />
+                            单练
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-[10px] text-[var(--ghost)]">未测</span>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/35 p-3">

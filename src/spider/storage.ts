@@ -12,6 +12,8 @@ export interface SpiderPrefs {
   bpm: number
   stringScope: StringScopeId
   dailyGoal: number
+  fullNeck: boolean
+  guideExpanded: boolean
 }
 
 export const DEFAULT_SPIDER_PREFS: SpiderPrefs = {
@@ -21,6 +23,8 @@ export const DEFAULT_SPIDER_PREFS: SpiderPrefs = {
   bpm: 72,
   stringScope: 'all',
   dailyGoal: 3,
+  fullNeck: false,
+  guideExpanded: true,
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -69,6 +73,8 @@ export function loadSpiderPrefs(): SpiderPrefs {
     bpm: typeof raw.bpm === 'number' && raw.bpm >= 40 && raw.bpm <= 160 ? raw.bpm : DEFAULT_SPIDER_PREFS.bpm,
     stringScope: raw.stringScope && raw.stringScope !== 'custom' ? raw.stringScope : 'all',
     dailyGoal: typeof raw.dailyGoal === 'number' && raw.dailyGoal >= 1 && raw.dailyGoal <= 10 ? raw.dailyGoal : DEFAULT_SPIDER_PREFS.dailyGoal,
+    fullNeck: raw.fullNeck === true,
+    guideExpanded: typeof raw.guideExpanded === 'boolean' ? raw.guideExpanded : DEFAULT_SPIDER_PREFS.guideExpanded,
   }
 }
 

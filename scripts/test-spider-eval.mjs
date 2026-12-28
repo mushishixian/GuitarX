@@ -169,5 +169,78 @@ console.log('== evaluateExercise: cleanliness dimension, noise flags, stringStat
   check('summarizeCumulativeWeakZones aggregates weak strings and totalBuzz/totalBleed', cum.runCount === 2 && cum.totalBuzz === 2 && cum.totalBleed === 2 && cum.topWeakStrings.length > 0, JSON.stringify(cum))
 }
 
+console.log('== buildSpiderNotes: fullNeck 全品 1–12 ==')
+{
+  const up = buildSpiderNotes('1234-up', 1, 'quarter', undefined, { fullNeck: true })
+  check('1234-up fullNeck has 72 notes', up.length === 72, `len=${up.length}`)
+  const upCovers = [0, 1, 2, 3, 4, 5].every((s) => {
+    const frets = up.filter((n) => n.stringIdx === s).map((n) => n.fret)
+    return frets.length === 12 && new Set(frets).size === 12 && Math.min(...frets) === 1 && Math.max(...frets) === 12
+  })
+  check('1234-up fullNeck covers 6 strings x 1-12 unique frets', upCovers)
+  const upBars = [...new Set(up.map((n) => n.barIdx))]
+  check('1234-up fullNeck barIdx continuous 0..17', upBars.length === 18 && upBars.every((b, i) => b === i), JSON.stringify(upBars))
+  check('1234-up fullNeck beat strictly increasing', up.every((n, i) => i === 0 || n.beat > up[i - 1].beat))
+  check(
+    '1234-up fullNeck positions 1-4 -> 5-8 -> 9-12',
+    up.slice(0, 4).map((n) => n.fret).join(',') === '1,2,3,4' &&
+      up.slice(24, 28).map((n) => n.fret).join(',') === '5,6,7,8' &&
+      up.slice(48, 52).map((n) => n.fret).join(',') === '9,10,11,12',
+    JSON.stringify([up.slice(0, 4).map((n) => n.fret), up.slice(24, 28).map((n) => n.fret), up.slice(48, 52).map((n) => n.fret)]),
+  )
+
+  const down = buildSpiderNotes('4321-down', 1, 'quarter', undefined, { fullNeck: true })
+  check('4321-down fullNeck has 72 notes decreasing positions 9-12 -> 5-8 -> 1-4', down.length === 72 &&
+    down.slice(0, 4).map((n) => n.fret).join(',') === '12,11,10,9' &&
+    down.slice(24, 28).map((n) => n.fret).join(',') === '8,7,6,5' &&
+    down.slice(48, 52).map((n) => n.fret).join(',') === '4,3,2,1',
+    JSON.stringify([down.slice(0, 4).map((n) => n.fret), down.slice(24, 28).map((n) => n.fret), down.slice(48, 52).map((n) => n.fret)]))
+
+  const round = buildSpiderNotes('1234-round', 1, 'quarter', undefined, { fullNeck: true })
+  const roundCovers = [0, 1, 2, 3, 4, 5].every((s) => {
+    const frets = round.filter((n) => n.stringIdx === s).map((n) => n.fret)
+    return new Set(frets).size === 12 && Math.min(...frets) === 1 && Math.max(...frets) === 12
+  })
+  check('1234-round fullNeck snake covers 1-12', round.length === 72 && roundCovers &&
+    round.slice(0, 4).map((n) => n.fret).join(',') === '1,2,3,4' &&
+    round.slice(24, 28).map((n) => n.fret).join(',') === '8,7,6,5' &&
+    round.slice(48, 52).map((n) => n.fret).join(',') === '9,10,11,12',
+    JSON.stringify([round.slice(0, 4).map((n) => n.fret), round.slice(24, 28).map((n) => n.fret), round.slice(48, 52).map((n) => n.fret)]))
+
+  const single = buildSpiderNotes('1234-up', 1, 'quarter', [2], { fullNeck: true })
+  check('single custom string fullNeck has 12 notes covering 1-12', single.length === 12 &&
+    single.map((n) => n.fret).join(',') === '1,2,3,4,5,6,7,8,9,10,11,12' &&
+    single.every((n) => n.stringIdx === 2),
+    JSON.stringify(single.map((n) => n.fret)))
+
+  const fullNotes = buildSpiderNotes('1234-up', 1, 'quarter', undefined, { fullNeck: true })
+  const secPerBeat = 60 / 72
+  const attempts = new Map()
+  fullNotes.forEach((n, i) => {
+    const isBuzz = n.fret === 10 && n.stringIdx === 0
+    attempts.set(i, {
+      noteIdx: i,
+      onsetTimeSec: i * secPerBeat,
+      detectedMidi: n.midi,
+      cents: 2,
+      clarity: isBuzz ? 0.78 : 0.95,
+      peakDb: -12,
+      sustainMs: Math.round(secPerBeat * 820),
+      buzzRatio: isBuzz ? 0.5 : 0.02,
+      bleedRatio: 0.05,
+      bleedMidi: null,
+      minBodyClarity: isBuzz ? 0.68 : 0.92,
+      pitchOk: true,
+      octaveFolded: false,
+    })
+  })
+  const fullReport = evaluateExercise('spider', fullNotes, attempts, { bpm: 72, mode: 'follow' })
+  const fullRecs = buildSpiderRecommendations(fullReport, { pattern: '1234-up', startFret: 1, bpm: 72, fullNeck: true })
+  const buzzRec = fullRecs.find((r) => r.category === 'buzz')
+  check('fullNeck buzz at fret 10 recommends startFret 9 with fullNeck false', Boolean(buzzRec) && buzzRec.drill.startFret === 9 && buzzRec.drill.fullNeck === false, JSON.stringify(buzzRec?.drill))
+  const fullRecord = reportToRunRecord(fullReport, { pattern: '1234-up', startFret: 1, subdivision: 'quarter', stringScope: 'all', fullNeck: true })
+  check('reportToRunRecord persists fullNeck', fullRecord.fullNeck === true, JSON.stringify(fullRecord.fullNeck))
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

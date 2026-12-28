@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   BarChart3,
+  BookOpen,
   CalendarCheck2,
   Flame,
   Play,
@@ -29,7 +30,7 @@ import {
   type MonitorToneMode,
 } from '@/audio/input'
 import { chooseDetectedPosition } from '@/audio/noteTracking'
-import { playNotes } from '@/audio/playback'
+import { playNotes, stopNotes } from '@/audio/playback'
 import {
   RealtimeGuitarTracker,
   type LivePitchSnapshot,
@@ -54,6 +55,7 @@ import {
   type SpiderPatternId,
 } from '@/beginner/lessons'
 import { loadAudioPrefs, saveAudioPref } from '@/beginner/storage'
+import SpiderGuidePanel from '@/spider/SpiderGuidePanel'
 import SpiderReportPanel from '@/spider/SpiderReportPanel'
 import {
   STRING_SCOPE_PRESETS,
@@ -101,9 +103,11 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   // Spider configuration
   const [pattern, setPattern] = useState<SpiderPatternId>(initialSpiderPrefs.pattern)
   const [startFret, setStartFret] = useState<number>(initialSpiderPrefs.startFret)
+  const [fullNeck, setFullNeck] = useState<boolean>(initialSpiderPrefs.fullNeck)
   const [subdivision, setSubdivision] = useState<'quarter' | 'eighth'>(initialSpiderPrefs.subdivision)
   const [bpm, setBpm] = useState<number>(initialSpiderPrefs.bpm)
   const [stringScope, setStringScope] = useState<StringScopeId>(initialSpiderPrefs.stringScope)
+  const [guideExpanded, setGuideExpanded] = useState<boolean>(initialSpiderPrefs.guideExpanded)
   const [customStrings, setCustomStrings] = useState<number[] | undefined>(undefined)
   const [dailyGoal] = useState<number>(initialSpiderPrefs.dailyGoal)
 
@@ -166,8 +170,8 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   }, [stringScope, customStrings])
 
   const fullNotes = useMemo<PracticeNote[]>(
-    () => buildSpiderNotes(pattern, startFret, subdivision, selectedStrings),
-    [pattern, startFret, subdivision, selectedStrings],
+    () => buildSpiderNotes(pattern, startFret, subdivision, selectedStrings, { fullNeck }),
+    [pattern, startFret, subdivision, selectedStrings, fullNeck],
   )
 
   const activeNotes = useMemo<PracticeNote[]>(() => {
@@ -204,7 +208,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       beatsPerBar: 4,
       evalKind: 'spider',
       title: `每日爬格子 · ${currentPatternDef.shortLabel}`,
-      desc: `当前配置：${startFret}品起 · ${subdivision === 'eighth' ? '八分音符' : '四分音符'} · ${bpm} BPM${
+      desc: `当前配置：${fullNeck ? '全品 1–12' : `${startFret}品起`} · ${subdivision === 'eighth' ? '八分音符' : '四分音符'} · ${bpm} BPM${
         stringScope === 'custom' && customStrings?.length
           ? ` · 定向强化 ${customStrings.map((s) => `${6 - s}弦`).join('、')}`
           : ''
@@ -219,7 +223,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
         passCriteria: '综合评估 ≥ 80 分且干净率 ≥ 85%',
       },
     }
-  }, [bpm, currentPatternDef.shortLabel, customStrings, latestReport, startFret, stringScope, subdivision])
+  }, [bpm, currentPatternDef.shortLabel, customStrings, fullNeck, latestReport, startFret, stringScope, subdivision])
 
   // Persist user preferences (excluding transient custom drill scope)
   useEffect(() => {
@@ -230,8 +234,10 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       bpm,
       stringScope: stringScope === 'custom' ? 'all' : stringScope,
       dailyGoal,
+      fullNeck,
+      guideExpanded,
     })
-  }, [pattern, startFret, subdivision, bpm, stringScope, dailyGoal])
+  }, [pattern, startFret, subdivision, bpm, stringScope, dailyGoal, fullNeck, guideExpanded])
 
   // Live refs
   const aliveRef = useRef(true)
@@ -251,7 +257,8 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   const latencyMsRef = useRef(latencyOffsetMs)
   const monitorEnabledRef = useRef(monitorEnabled)
   const sessionActiveRef = useRef(sessionActive)
-  const configRef = useRef({ pattern, startFret, subdivision, stringScope, customStrings })
+  const configRef = useRef({ pattern, startFret, subdivision, stringScope, customStrings, fullNeck })
+  const fullNeckRef = useRef(fullNeck)
   const cursorRef = useRef(0)
   const attemptsRef = useRef<Map<number, RecordedAttempt>>(new Map())
   const noteIdToIdxRef = useRef<Map<number, number>>(new Map())
@@ -289,8 +296,9 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   useEffect(() => { monitorEnabledRef.current = monitorEnabled }, [monitorEnabled])
   useEffect(() => { sessionActiveRef.current = sessionActive }, [sessionActive])
   useEffect(() => {
-    configRef.current = { pattern, startFret, subdivision, stringScope, customStrings }
-  }, [pattern, startFret, subdivision, stringScope, customStrings])
+    configRef.current = { pattern, startFret, subdivision, stringScope, customStrings, fullNeck }
+  }, [pattern, startFret, subdivision, stringScope, customStrings, fullNeck])
+  useEffect(() => { fullNeckRef.current = fullNeck }, [fullNeck])
 
   useEffect(() => {
     const cur = activeNotes[cursorIdx]
@@ -314,6 +322,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     demoGenRef.current++
     demoTimersRef.current.forEach((t) => window.clearTimeout(t))
     demoTimersRef.current = []
+    stopNotes()
     setDemoIdxs([])
     setDemoPlaying(false)
   }, [])
@@ -763,7 +772,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
 
         tracker.processBlock(pkt.samples, pkt.sampleRate, pkt.audioTimeSec)
 
-        if (sessionActiveRef.current && takeSampleCountRef.current < pkt.sampleRate * 60) {
+        if (sessionActiveRef.current && takeSampleCountRef.current < pkt.sampleRate * (fullNeckRef.current ? 150 : 60)) {
           takeChunksRef.current.push(pkt.samples.slice())
           takeSampleCountRef.current += pkt.samples.length
           takeSampleRateRef.current = pkt.sampleRate
@@ -935,13 +944,14 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   const handleBpmChange = useCallback(
     (next: number) => {
       const clamped = Math.max(40, Math.min(160, next))
+      if (demoPlaying) stopDemo()
       setBpm(clamped)
       bpmRef.current = clamped
       if (sessionActiveRef.current && modeRef.current === 'speed') {
         void startSession('speed')
       }
     },
-    [startSession],
+    [demoPlaying, startSession, stopDemo],
   )
 
   const playDemo = useCallback(() => {
@@ -949,6 +959,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       stopDemo()
       return
     }
+    stopTakeReplay()
     resetSession()
     const gen = ++demoGenRef.current
     setDemoPlaying(true)
@@ -980,11 +991,12 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
         }
       }, endSec * 1000),
     )
-  }, [activeNotes, bpm, demoPlaying, resetSession, stopDemo])
+  }, [activeNotes, bpm, demoPlaying, resetSession, stopDemo, stopTakeReplay])
 
   const applyDrill = useCallback(
     (drill: WeakAreaRecommendation['drill']) => {
       setPattern(drill.pattern)
+      setFullNeck(Boolean(drill.fullNeck))
       setStartFret(drill.startFret)
       setStringScope(drill.stringScope)
       setCustomStrings(drill.customStrings ? [...drill.customStrings] : undefined)
@@ -1147,12 +1159,18 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   }, [activeNotes])
 
   const uniqueBars = useMemo(() => {
-    const map = new Map<number, number>()
+    const map = new Map<number, { stringIdx: number; minFret: number; maxFret: number }>()
     fullNotes.forEach((n, i) => {
       const b = n.barIdx ?? Math.floor(i / 4)
-      if (!map.has(b)) map.set(b, n.stringIdx)
+      const existing = map.get(b)
+      if (!existing) {
+        map.set(b, { stringIdx: n.stringIdx, minFret: n.fret, maxFret: n.fret })
+      } else {
+        existing.minFret = Math.min(existing.minFret, n.fret)
+        existing.maxFret = Math.max(existing.maxFret, n.fret)
+      }
     })
-    return [...map.entries()].map(([barIdx, stringIdx]) => ({ barIdx, stringIdx }))
+    return [...map.entries()].map(([barIdx, v]) => ({ barIdx, ...v }))
   }, [fullNotes])
 
   const progressPct = Math.min(100, Math.round((cursorIdx / Math.max(1, activeNotes.length)) * 100))
@@ -1190,7 +1208,10 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
             <div className="flex items-center rounded-xl border border-[var(--border)] bg-[var(--sunken)]/70 p-0.5 text-xs">
               <button
                 type="button"
-                onClick={() => setActiveTab('practice')}
+                onClick={() => {
+                  stopDemo()
+                  setActiveTab('practice')
+                }}
                 className={`flex items-center gap-1 rounded-lg px-2.5 py-1 transition-colors ${
                   activeTab === 'practice'
                     ? 'bg-[var(--panel)] font-semibold text-[rgb(var(--acc))] shadow-xs'
@@ -1202,7 +1223,10 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('report')}
+                onClick={() => {
+                  stopDemo()
+                  setActiveTab('report')
+                }}
                 className={`flex items-center gap-1 rounded-lg px-2.5 py-1 transition-colors ${
                   activeTab === 'report'
                     ? 'bg-[var(--panel)] font-semibold text-[rgb(var(--acc))] shadow-xs'
@@ -1218,6 +1242,28 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                 )}
               </button>
             </div>
+
+            <button
+              type="button"
+              aria-pressed={guideExpanded}
+              onClick={() => {
+                if (activeTab !== 'practice') {
+                  setActiveTab('practice')
+                  setGuideExpanded(true)
+                } else {
+                  setGuideExpanded((v) => !v)
+                }
+              }}
+              title="爬格子教程"
+              className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors ${
+                guideExpanded
+                  ? 'border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] font-medium text-[rgb(var(--acc))]'
+                  : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)] hover:text-[var(--text)]'
+              }`}
+            >
+              <BookOpen className="size-3.5" aria-hidden />
+              <span>教程</span>
+            </button>
 
             <button
               type="button"
@@ -1318,7 +1364,16 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       {/* 2. Main Body */}
       <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3 lg:px-6">
         {activeTab === 'practice' ? (
-          <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center gap-3">
+          <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-start gap-3">
+            <SpiderGuidePanel
+              patternDef={currentPatternDef}
+              startFret={startFret}
+              fullNeck={fullNeck}
+              subdivision={subdivision}
+              bpm={bpm}
+              expanded={guideExpanded}
+              onToggle={() => setGuideExpanded((v) => !v)}
+            />
             {/* Compact Spider Config Strip */}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-[var(--border)] bg-[var(--panel)]/85 px-3 py-2 text-xs">
               <div className="flex flex-wrap items-center gap-1">
@@ -1351,11 +1406,13 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                     key={f}
                     type="button"
                     onClick={() => {
+                      setFullNeck(false)
                       setStartFret(f)
+                      setLoopBarIdx(null)
                       resetSession()
                     }}
                     className={`rounded-md border px-2 py-0.5 tabular-nums ${
-                      startFret === f
+                      startFret === f && !fullNeck
                         ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
                         : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
                     }`}
@@ -1363,6 +1420,22 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                     {f}品
                   </button>
                 ))}
+                <button
+                  type="button"
+                  title="覆盖 1–12 品全指板爬格子"
+                  onClick={() => {
+                    setFullNeck(true)
+                    setLoopBarIdx(null)
+                    resetSession()
+                  }}
+                  className={`rounded-md border px-2 py-0.5 tabular-nums ${
+                    fullNeck
+                      ? 'border-[rgb(var(--acc)/0.7)] bg-[rgb(var(--acc)/0.12)] font-semibold text-[rgb(var(--acc))]'
+                      : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
+                  }`}
+                >
+                  全品 1–12
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-1">
@@ -1609,7 +1682,9 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                               : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)]'
                           }`}
                         >
-                          {6 - b.stringIdx}弦 · #{b.barIdx + 1}
+                          {fullNeck
+                            ? `${6 - b.stringIdx}弦 ${b.minFret}–${b.maxFret}`
+                            : `${6 - b.stringIdx}弦 · #${b.barIdx + 1}`}
                         </button>
                       ))}
                     </div>
@@ -1833,7 +1908,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
               <SpiderReportPanel
                 inline
                 report={latestReport}
-                config={{ pattern, startFret, bpm }}
+                config={{ pattern, startFret, bpm, fullNeck }}
                 history={history}
                 onRetry={() => void startSession(practiceMode)}
                 onAdjustBpm={(delta) => handleBpmChange(bpm + delta)}
@@ -1868,7 +1943,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                           <tr key={r.id} className="hover:bg-[var(--sunken)]/40">
                             <td className="py-2 pr-3 tabular-nums text-[var(--faint)]">{r.dateKey}</td>
                             <td className="py-2 pr-3 font-medium">
-                              {pLabel} · {r.startFret}品
+                              {pLabel} · {r.fullNeck ? '全品 1–12' : `${r.startFret}品`}
                             </td>
                             <td className="py-2 pr-3 tabular-nums">{r.bpm} BPM</td>
                             <td className="py-2 pr-3 font-bold tabular-nums">
@@ -2077,7 +2152,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
           <div className="relative z-10 max-h-[90vh] w-full max-w-4xl overflow-y-auto p-1">
             <SpiderReportPanel
               report={latestReport}
-              config={{ pattern, startFret, bpm }}
+              config={{ pattern, startFret, bpm, fullNeck }}
               history={history}
               onRetry={() => void startSession(practiceMode)}
               onAdjustBpm={(delta) => handleBpmChange(bpm + delta)}

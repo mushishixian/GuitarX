@@ -25,7 +25,7 @@ import FretboardHeatmap from '@/spider/FretboardHeatmap'
 
 interface SpiderReportPanelProps {
   report: EvalReport
-  config: { pattern: SpiderPatternId; startFret: number; bpm: number }
+  config: { pattern: SpiderPatternId; startFret: number; bpm: number; fullNeck?: boolean }
   history: SpiderRunRecord[]
   onRetry: () => void
   onAdjustBpm: (delta: number) => void
@@ -317,6 +317,7 @@ export default function SpiderReportPanel({
           report={report}
           startFret={config.startFret}
           onDrillString={onDrillString}
+          fullNeck={config.fullNeck}
         />
 
         {/* 5. Coaching Summary + Collapsible Detailed Metrics */}
