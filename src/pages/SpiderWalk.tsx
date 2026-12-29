@@ -66,9 +66,16 @@ import SpiderGuidePanel from '@/spider/SpiderGuidePanel'
 import SpiderReportPanel from '@/spider/SpiderReportPanel'
 import {
   STRING_SCOPE_PRESETS,
+  buildStringDrillAcceptance,
   computeDailyStats,
+  computeTodayReview,
+  evaluateDrillAcceptance,
+  formatAcceptanceSummary,
+  formatRunTime,
   reportToRunRecord,
   summarizeCumulativeWeakZones,
+  type DrillAcceptanceCriteria,
+  type DrillEvaluationResult,
   type SpiderRunRecord,
   type StringScopeId,
   type WeakAreaRecommendation,
@@ -194,11 +201,138 @@ function upsertFreeMarker(markers: DetectedMarker[], ev: FreeCrawlEvent): Detect
   return [...rest, { stringIdx: ev.stringIdx, fret: ev.fret, label, state }]
 }
 
-export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: () => void }) {
+interface ActiveDrillState {
+  criteria: DrillAcceptanceCriteria
+  consecutivePasses: number
+  lastResult: DrillEvaluationResult | null
+}
+
+function drillMetaFromResult(result: DrillEvaluationResult) {
+  return {
+    drillLabel: result.label,
+    drillPassed: result.passed,
+    drillGraduated: result.graduated,
+    drillProgress: result.passed
+      ? `${result.consecutivePasses}/${result.requiredPasses}`
+      : '未达标',
+    drillChecks: result.checks,
+  }
+}
+
+function parseDrillProgress(progress: string | undefined): { current: number; required: number } {
+  if (!progress) return { current: 0, required: 0 }
+  const match = progress.match(/^(\d+)\/(\d+)$/)
+  if (!match) return { current: 0, required: 0 }
+  return { current: Number(match[1]), required: Number(match[2]) }
+}
+
+function recordDrillBadge(record: SpiderRunRecord): string | null {
+  if (
+    record.drillLabel === undefined &&
+    record.drillPassed === undefined &&
+    record.drillGraduated === undefined &&
+    record.drillProgress === undefined
+  ) {
+    return null
+  }
+  if (record.drillGraduated) return record.drillProgress ? `已过关 ${record.drillProgress}` : '已过关'
+  if (record.drillPassed) return record.drillProgress ? `达标 ${record.drillProgress}` : '达标'
+  return '未达标'
+}
+
+function recordToPanelDrill(
+  record: SpiderRunRecord,
+): { criteria: DrillAcceptanceCriteria; result: DrillEvaluationResult } | null {
+  if (!record.drillChecks && !record.drillLabel && record.drillPassed === undefined) return null
+  const label = record.drillLabel ?? '专项训练'
+  const parsed = parseDrillProgress(record.drillProgress)
+  const passed = record.drillPassed ?? record.drillGraduated ?? false
+  const graduated = record.drillGraduated ?? false
+  const consecutivePasses = parsed.current > 0 ? parsed.current : passed ? 1 : 0
+  const requiredPasses = parsed.required > 0 ? parsed.required : Math.max(consecutivePasses, 1)
+  const checks = record.drillChecks ?? []
+  const failedLabels = checks.filter((c) => !c.passed).map((c) => c.label)
+  const summary = graduated
+    ? `已过关！「${label}」已连续 ${consecutivePasses}/${requiredPasses} 轮达标`
+    : passed
+      ? `本轮达标（${consecutivePasses}/${requiredPasses}）：「${label}」`
+      : `未达标：${failedLabels.length > 0 ? `${failedLabels.join('、')}未满足` : '该轮未满足验收标准'}，继续强化「${label}」`
+  const result: DrillEvaluationResult = {
+    label,
+    passed,
+    checks,
+    consecutivePasses,
+    requiredPasses,
+    graduated,
+    summary,
+  }
+  return {
+    criteria: {
+      label,
+      category: 'manual',
+      minScore: 0,
+      minCleanRate: 0,
+      requiredPasses,
+      summary,
+    },
+    result,
+  }
+}
+
+function acceptanceCapsules(
+  criteria: DrillAcceptanceCriteria,
+  consecutivePasses: number,
+): string[] {
+  const capsules: string[] = [
+    `≥${criteria.minScore}分`,
+    `干净≥${Math.round(criteria.minCleanRate * 100)}%`,
+  ]
+  if (criteria.maxBuzz !== undefined) {
+    capsules.push(criteria.maxBuzz === 0 ? '打品=0' : `打品≤${criteria.maxBuzz}`)
+  }
+  if (criteria.maxBleed !== undefined) {
+    capsules.push(criteria.maxBleed === 0 ? '串弦=0' : `串弦≤${criteria.maxBleed}`)
+  }
+  if (criteria.maxMuted !== undefined) {
+    capsules.push(criteria.maxMuted === 0 ? '闷音=0' : `闷音≤${criteria.maxMuted}`)
+  }
+  if (criteria.maxCrossingPenaltyMs !== undefined) {
+    capsules.push(`慢跨弦≤${criteria.maxCrossingPenaltyMs}ms`)
+  }
+  if (criteria.maxWeakFingerRelDb !== undefined) {
+    capsules.push(`${criteria.targetFinger ?? '弱指'}≥${criteria.maxWeakFingerRelDb}dB`)
+  }
+  if (criteria.targetBpm !== undefined) capsules.push(`速度≥${criteria.targetBpm}BPM`)
+  capsules.push(`连过 ${consecutivePasses}/${criteria.requiredPasses} 轮`)
+  return capsules
+}
+
+export default function SpiderWalkPage({
+  onOpenSettings,
+  initialTab,
+  navSignal,
+}: {
+  onOpenSettings?: () => void
+  initialTab?: 'practice' | 'report'
+  navSignal?: number
+}) {
   const initialAudioPrefs = useMemo(() => loadAudioPrefs(), [])
   const initialSpiderPrefs = useMemo(() => loadSpiderPrefs(), [])
 
-  const [activeTab, setActiveTab] = useState<'practice' | 'report'>('practice')
+  const [activeTab, setActiveTab] = useState<'practice' | 'report'>(initialTab ?? 'practice')
+  const [activeDrill, setActiveDrill] = useState<ActiveDrillState | null>(null)
+  const activeDrillRef = useRef<ActiveDrillState | null>(null)
+  const updateActiveDrill = useCallback((next: ActiveDrillState | null) => {
+    activeDrillRef.current = next
+    setActiveDrill(next)
+  }, [])
+  const [historyView, setHistoryView] = useState<'today' | 'all'>('today')
+
+  const [prevNavRequest, setPrevNavRequest] = useState({ initialTab, navSignal })
+  if (prevNavRequest.initialTab !== initialTab || prevNavRequest.navSignal !== navSignal) {
+    setPrevNavRequest({ initialTab, navSignal })
+    if (initialTab) setActiveTab(initialTab)
+  }
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false)
   const [qaCount, setQaCount] = useState(0)
 
@@ -314,6 +448,11 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   const cumulativeWeak = useMemo(
     () => summarizeCumulativeWeakZones(history, 10),
     [history],
+  )
+
+  const todayReview = useMemo(
+    () => computeTodayReview(history, dailyGoal),
+    [history, dailyGoal],
   )
 
   const currentPatternDef = useMemo(
@@ -437,6 +576,8 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   const finishTimerRef = useRef<number | null>(null)
   const playheadRafRef = useRef(0)
   const countInTimersRef = useRef<number[]>([])
+  const clickNodesRef = useRef<Set<{ osc: OscillatorNode; gain: GainNode }>>(new Set())
+  const sessionGenRef = useRef(0)
   const demoTimersRef = useRef<number[]>([])
   const demoGenRef = useRef(0)
   const lastUiPushRef = useRef(0)
@@ -479,7 +620,30 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     }
   }, [activeNotes, cursorIdx])
 
+  const stopClicks = useCallback(() => {
+    for (const node of [...clickNodesRef.current]) {
+      node.osc.onended = null
+      try {
+        node.osc.stop()
+      } catch {
+        // already stopped / ended
+      }
+      try {
+        node.osc.disconnect()
+      } catch {
+        // ignore
+      }
+      try {
+        node.gain.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+    clickNodesRef.current.clear()
+  }, [])
+
   const clearTimers = useCallback(() => {
+    stopClicks()
     if (finishTimerRef.current !== null) {
       window.clearTimeout(finishTimerRef.current)
       finishTimerRef.current = null
@@ -490,7 +654,11 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     }
     countInTimersRef.current.forEach((t) => window.clearTimeout(t))
     countInTimersRef.current = []
-  }, [])
+  }, [stopClicks])
+
+  useEffect(() => {
+    if (!metronomeOn) stopClicks()
+  }, [metronomeOn, stopClicks])
 
   const stopDemo = useCallback(() => {
     demoGenRef.current++
@@ -575,6 +743,21 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     g.gain.setValueAtTime(accent ? 0.22 : 0.12, atCtxTime)
     g.gain.exponentialRampToValueAtTime(0.0001, atCtxTime + 0.04)
     osc.connect(g).connect(ctx.destination)
+    const entry = { osc, gain: g }
+    clickNodesRef.current.add(entry)
+    osc.onended = () => {
+      clickNodesRef.current.delete(entry)
+      try {
+        osc.disconnect()
+      } catch {
+        // ignore
+      }
+      try {
+        g.disconnect()
+      } catch {
+        // ignore
+      }
+    }
     osc.start(atCtxTime)
     osc.stop(atCtxTime + 0.045)
   }, [])
@@ -608,7 +791,22 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
 
     const res = evaluateFreeSpiderCrawl(events, { targetBpm: bpmRef.current })
     setLatestReport(res)
-    const runRec = reportToRunRecord(res, configRef.current)
+    const drill = activeDrillRef.current
+    const drillEval = drill
+      ? evaluateDrillAcceptance(res, drill.criteria, drill.consecutivePasses)
+      : null
+    if (drill && drillEval) {
+      updateActiveDrill({
+        criteria: drill.criteria,
+        consecutivePasses: drillEval.consecutivePasses,
+        lastResult: drillEval,
+      })
+    }
+    const runRec = reportToRunRecord(
+      res,
+      configRef.current,
+      drillEval ? drillMetaFromResult(drillEval) : undefined,
+    )
     const nextHistory = appendSpiderRun(runRec)
     setHistory((prev) => {
       const base = prev.length >= nextHistory.length ? prev : nextHistory
@@ -631,10 +829,10 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     const sm = res.metrics.kind === 'spider' ? res.metrics : null
     const noiseCount = (sm?.buzzCount ?? 0) + (sm?.bleedCount ?? 0) + res.mutedNotes
     setFeedback({
-      kind: noiseCount > 0 ? 'warn' : res.overallScore >= 75 ? 'ok' : 'info',
-      text: `自由爬诊断完成：${res.grade}级 ${res.overallScore}分 · 实测 ${res.actualBpm ?? '--'} BPM · ${noiseCount > 0 ? `发现 ${noiseCount} 处杂音/闷音` : '干净无杂音'}`,
+      kind: drillEval ? (drillEval.passed ? 'ok' : 'warn') : noiseCount > 0 ? 'warn' : res.overallScore >= 75 ? 'ok' : 'info',
+      text: `自由爬诊断完成：${res.grade}级 ${res.overallScore}分 · 实测 ${res.actualBpm ?? '--'} BPM · ${noiseCount > 0 ? `发现 ${noiseCount} 处杂音/闷音` : '干净无杂音'}${drillEval ? ` · 专项验收：${drillEval.summary}` : ''}`,
     })
-  }, [clearTimers, commitLastTake])
+  }, [clearTimers, commitLastTake, updateActiveDrill])
 
   const finalizeSession = useCallback(() => {
     if (modeRef.current === 'free') {
@@ -664,7 +862,18 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     })
 
     setLatestReport(res)
-    const runRec = reportToRunRecord(res, cfg)
+    const drill = activeDrillRef.current
+    const drillEval = drill
+      ? evaluateDrillAcceptance(res, drill.criteria, drill.consecutivePasses)
+      : null
+    if (drill && drillEval) {
+      updateActiveDrill({
+        criteria: drill.criteria,
+        consecutivePasses: drillEval.consecutivePasses,
+        lastResult: drillEval,
+      })
+    }
+    const runRec = reportToRunRecord(res, cfg, drillEval ? drillMetaFromResult(drillEval) : undefined)
     const nextHistory = appendSpiderRun(runRec)
     setHistory((prev) => {
       const base = prev.length >= nextHistory.length ? prev : nextHistory
@@ -687,14 +896,33 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     const sm = res.metrics.kind === 'spider' ? res.metrics : null
     const noiseCount = (sm?.buzzCount ?? 0) + (sm?.bleedCount ?? 0)
 
-    if (isLooping) {
+    if (isLooping && drillEval?.graduated) {
+      const nextPass = loopPassCountRef.current + 1
+      setLoopPassCount(nextPass)
+      autoLoopRef.current = false
+      setAutoLoop(false)
+      setModalOpen(true)
+      setFeedback({
+        kind: 'ok',
+        text: `专项已连续达标过关！第 ${nextPass} 遍完成（${res.grade}级 ${res.overallScore}分）· ${drillEval.summary}`,
+      })
+    } else if (isLooping) {
       const nextPass = loopPassCountRef.current + 1
       setLoopPassCount(nextPass)
       setFeedback({
-        kind: noiseCount > 0 ? 'warn' : res.overallScore >= 75 ? 'ok' : 'info',
-        text: `第 ${nextPass} 遍完成（${res.grade}级 ${res.overallScore}分${noiseCount > 0 ? ` · 杂音${noiseCount}处` : ' · 干净'}），继续循环…`,
+        kind: drillEval
+          ? drillEval.passed
+            ? 'ok'
+            : 'warn'
+          : noiseCount > 0
+            ? 'warn'
+            : res.overallScore >= 75
+              ? 'ok'
+              : 'info',
+        text: `第 ${nextPass} 遍完成（${res.grade}级 ${res.overallScore}分${noiseCount > 0 ? ` · 杂音${noiseCount}处` : ' · 干净'}）${drillEval ? ` · 专项验收：${drillEval.summary}` : ''}，继续循环…`,
       })
-      window.setTimeout(() => {
+      finishTimerRef.current = window.setTimeout(() => {
+        finishTimerRef.current = null
         if (aliveRef.current && autoLoopRef.current) {
           void startSessionRef.current(mode)
         }
@@ -702,11 +930,19 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     } else {
       setModalOpen(true)
       setFeedback({
-        kind: noiseCount > 0 ? 'warn' : res.overallScore >= 75 ? 'ok' : 'info',
-        text: `评估完成：${res.grade}级 ${res.overallScore}分 · ${noiseCount > 0 ? `发现 ${noiseCount} 处杂音` : '干净无杂音'}`,
+        kind: drillEval
+          ? drillEval.passed
+            ? 'ok'
+            : 'warn'
+          : noiseCount > 0
+            ? 'warn'
+            : res.overallScore >= 75
+              ? 'ok'
+              : 'info',
+        text: `评估完成：${res.grade}级 ${res.overallScore}分 · ${noiseCount > 0 ? `发现 ${noiseCount} 处杂音` : '干净无杂音'}${drillEval ? ` · 专项验收：${drillEval.summary}` : ''}`,
       })
     }
-  }, [clearTimers, commitLastTake, finishFreeCrawl])
+  }, [clearTimers, commitLastTake, finishFreeCrawl, updateActiveDrill])
 
   const handleNoteOnset = useCallback(
     (ev: TrackedNoteOnset) => {
@@ -1170,6 +1406,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   }, [handleNoteOnset, handleNoteFinalize])
 
   const resetSession = useCallback(() => {
+    sessionGenRef.current++
     if (sessionActiveRef.current && takeSampleCountRef.current > 0) {
       commitLastTake()
     }
@@ -1209,13 +1446,15 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       setPracticeMode(mode)
       modeRef.current = mode
       setActiveTab('practice')
-      // resetSession also stops demo playback and take replay.
+      // resetSession also stops demo playback, scheduled clicks, and take replay.
       resetSession()
+      const gen = sessionGenRef.current
       takeChunksRef.current = []
       takeSampleCountRef.current = 0
 
       if (!handleRef.current) {
         await startListen()
+        if (gen !== sessionGenRef.current || !aliveRef.current) return
       }
       if (mode === 'free' && !handleRef.current) {
         // startListen already surfaced the failure via liveError (red bar in
@@ -1228,6 +1467,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       }
       if (handleRef.current?.context.state === 'suspended') {
         await handleRef.current.context.resume().catch(() => undefined)
+        if (gen !== sessionGenRef.current || !aliveRef.current) return
       }
 
       sessionActiveRef.current = true
@@ -1348,7 +1588,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   }, [activeNotes, bpm, demoPlaying, resetSession, stopDemo, stopTakeReplay])
 
   const applyDrill = useCallback(
-    (drill: WeakAreaRecommendation['drill']) => {
+    (drill: WeakAreaRecommendation['drill'], criteria?: DrillAcceptanceCriteria | null) => {
       setPattern(drill.pattern)
       setFullNeck(Boolean(drill.fullNeck))
       setStartFret(drill.startFret)
@@ -1356,36 +1596,62 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       setCustomStrings(drill.customStrings ? [...drill.customStrings] : undefined)
       setLoopBarIdx(null)
       setAutoLoop(drill.enableLoop)
+      autoLoopRef.current = drill.enableLoop
       const nextBpm = Math.max(40, Math.min(160, bpm + drill.bpmDelta))
       setBpm(nextBpm)
       bpmRef.current = nextBpm
+      let nextCriteria: DrillAcceptanceCriteria | null = null
+      if (criteria) {
+        const withBpm: Omit<DrillAcceptanceCriteria, 'summary'> = {
+          ...criteria,
+          targetBpm: nextBpm,
+        }
+        nextCriteria = { ...withBpm, summary: formatAcceptanceSummary(withBpm) }
+      }
+      updateActiveDrill(
+        nextCriteria
+          ? { criteria: nextCriteria, consecutivePasses: 0, lastResult: null }
+          : null,
+      )
       setActiveTab('practice')
       setModalOpen(false)
       resetSession()
       setFeedback({
         kind: 'info',
-        text: `已切换至强化训练${drill.customStrings ? `（${drill.customStrings.map((s) => `${6 - s}弦`).join('、')}）` : ''} · ${nextBpm} BPM`,
+        text: `已切换至强化训练${drill.customStrings ? `（${drill.customStrings.map((s) => `${6 - s}弦`).join('、')}）` : ''} · ${nextBpm} BPM${nextCriteria ? ` · 验收标准：${nextCriteria.summary}` : ''}`,
       })
     },
-    [bpm, resetSession],
+    [bpm, resetSession, updateActiveDrill],
   )
 
   const handleDrillString = useCallback(
     (stringIdx: number) => {
+      const criteria = buildStringDrillAcceptance(stringIdx, bpmRef.current)
+      updateActiveDrill({ criteria, consecutivePasses: 0, lastResult: null })
       setStringScope('custom')
       setCustomStrings([stringIdx])
       setLoopBarIdx(null)
       setAutoLoop(true)
+      autoLoopRef.current = true
       setActiveTab('practice')
       setModalOpen(false)
       resetSession()
       setFeedback({
         kind: 'info',
-        text: `已锁定 ${6 - stringIdx}弦 单弦循环强化，消除打品与闷音后再切回全弦`,
+        text: `已锁定 ${6 - stringIdx}弦 单弦循环强化，消除打品与闷音后再切回全弦 · 验收标准：${criteria.summary}`,
       })
     },
-    [resetSession],
+    [resetSession, updateActiveDrill],
   )
+
+  const exitDrill = useCallback(() => {
+    updateActiveDrill(null)
+  }, [updateActiveDrill])
+
+  const goTodayReview = useCallback(() => {
+    setModalOpen(false)
+    setActiveTab('report')
+  }, [])
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -1570,6 +1836,12 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
         : fullNeck,
   }
 
+  const panelActiveDrill =
+    (selectedReportRecord ? recordToPanelDrill(selectedReportRecord) : null) ??
+    (activeDrill
+      ? { criteria: activeDrill.criteria, result: activeDrill.lastResult }
+      : null)
+
   const openSavedReport = (record: SpiderRunRecord) => {
     void (async () => {
       try {
@@ -1639,10 +1911,10 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                 }`}
               >
                 <BarChart3 className="size-3.5" aria-hidden />
-                评估与薄弱区
+                今日回顾与评估
                 {history.length > 0 && (
                   <span className="rounded-full bg-[rgb(var(--acc)/0.15)] px-1.5 text-[10px] font-bold tabular-nums text-[rgb(var(--acc))]">
-                    {history.length}
+                    今日 {todayReview.totalRuns}/{todayReview.dailyGoal}
                   </span>
                 )}
               </button>
@@ -1688,6 +1960,17 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                 </span>
               )}
             </button>
+
+            {activeTab === 'practice' && latestReport && (
+              <button
+                type="button"
+                onClick={() => setModalOpen(true)}
+                className="flex items-center gap-1 rounded-lg border border-[rgb(var(--acc)/0.5)] bg-[rgb(var(--acc)/0.12)] px-2.5 py-1 text-xs font-semibold text-[rgb(var(--acc))] hover:bg-[rgb(var(--acc)/0.22)]"
+              >
+                <BarChart3 className="size-3.5" aria-hidden />
+                上次报告
+              </button>
+            )}
           </div>
 
           <AudioControlBar
@@ -1907,7 +2190,9 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                 {cumulativeWeak.recommendedDrill && cumulativeWeak.topWeakStrings.length > 0 && stringScope !== 'custom' && (
                   <button
                     type="button"
-                    onClick={() => applyDrill(cumulativeWeak.recommendedDrill!)}
+                    onClick={() =>
+                      applyDrill(cumulativeWeak.recommendedDrill!, cumulativeWeak.recommendedAcceptance)
+                    }
                     className="ml-auto inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
                   >
                     <Target className="size-3.5" aria-hidden />
@@ -1915,6 +2200,59 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                   </button>
                 )}
               </div>
+
+              {activeDrill && (
+                <div
+                  className={`flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 rounded-xl border px-3 py-1 text-xs ${
+                    activeDrill.lastResult?.graduated
+                      ? 'border-emerald-500/50 bg-emerald-500/10'
+                      : 'border-amber-500/40 bg-amber-500/8'
+                  }`}
+                >
+                  <span className="font-bold text-[var(--text)]">专项验收目标</span>
+                  <span className="font-semibold text-[rgb(var(--acc))]">{activeDrill.criteria.label}</span>
+                  {acceptanceCapsules(activeDrill.criteria, activeDrill.consecutivePasses).map(
+                    (capsule) => (
+                      <span
+                        key={capsule}
+                        className="rounded-full border border-[var(--border)] bg-[var(--panel)] px-2 py-0.5 font-medium tabular-nums text-[var(--muted)]"
+                      >
+                        {capsule}
+                      </span>
+                    ),
+                  )}
+                  {activeDrill.lastResult?.graduated ? (
+                    <>
+                      <span className="font-bold text-emerald-600 dark:text-emerald-300">已过关！</span>
+                      <button
+                        type="button"
+                        onClick={exitDrill}
+                        className="ml-auto rounded-lg border border-emerald-500/50 bg-[var(--panel)] px-2.5 py-0.5 font-semibold text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+                      >
+                        结束专项
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          exitDrill()
+                          goTodayReview()
+                        }}
+                        className="rounded-lg bg-emerald-600 px-2.5 py-0.5 font-semibold text-white hover:bg-emerald-500"
+                      >
+                        今日回顾
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={exitDrill}
+                      className="ml-auto rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2.5 py-0.5 font-semibold text-[var(--muted)] hover:text-[var(--text)]"
+                    >
+                      退出专项
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Hero Practice Stage (flex-1 so Fretboard + TabStaff fit 100% on one screen) */}
               <section
@@ -2195,7 +2533,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
             />
           </div>
         ) : (
-          /* Tab 2: 评估与薄弱区 */
+          /* Tab 2: 今日回顾与评估 */
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 lg:px-5">
             <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 pb-4">
             {/* Daily Check-in Dashboard */}
@@ -2293,6 +2631,123 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
               </div>
             </section>
 
+            {/* Today Review */}
+            <section className="rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold">今日练习回顾</h2>
+                  <p className="mt-0.5 text-xs tabular-nums text-[var(--faint)]">
+                    {todayReview.dateKey} · 今日 {todayReview.totalRuns}/{todayReview.dailyGoal} 轮
+                    {todayReview.goalDone ? ' · 已达成今日目标' : ''}
+                  </p>
+                </div>
+                <span className="rounded-full border border-[rgb(var(--acc)/0.35)] bg-[rgb(var(--acc)/0.1)] px-2.5 py-1 text-xs font-semibold tabular-nums text-[rgb(var(--acc))]">
+                  今日 {todayReview.totalRuns}/{todayReview.dailyGoal} 轮
+                </span>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-1.5 text-xs sm:text-sm">
+                <span className="rounded-full bg-[var(--sunken)] px-3 py-1 tabular-nums">
+                  今日最高 {todayReview.bestScore !== null ? `${todayReview.bestScore}分` : '--'}
+                </span>
+                <span className="rounded-full bg-[var(--sunken)] px-3 py-1 tabular-nums">
+                  均分 {todayReview.avgScore !== null ? `${todayReview.avgScore}分` : '--'}
+                </span>
+                <span className="rounded-full bg-[var(--sunken)] px-3 py-1 tabular-nums">
+                  较首轮提升{' '}
+                  {todayReview.scoreDelta !== null
+                    ? `${todayReview.scoreDelta > 0 ? '+' : ''}${todayReview.scoreDelta}`
+                    : '--'}
+                </span>
+                <span className="rounded-full bg-[var(--sunken)] px-3 py-1 tabular-nums">
+                  平均干净率{' '}
+                  {todayReview.avgCleanRate !== null
+                    ? `${Math.round(todayReview.avgCleanRate * 100)}%`
+                    : '--'}
+                </span>
+                <span className="rounded-full bg-amber-500/12 px-3 py-1 tabular-nums text-amber-700 dark:text-amber-300">
+                  打品 {todayReview.totalBuzz} · 串弦 {todayReview.totalBleed} · 闷音{' '}
+                  {todayReview.totalMuted}
+                </span>
+                <span className="rounded-full bg-[rgb(var(--acc)/0.12)] px-3 py-1 tabular-nums text-[rgb(var(--acc))]">
+                  专项达标 {todayReview.drillPassedCount} · 过关 {todayReview.drillGraduatedCount}
+                </span>
+              </div>
+
+              {todayReview.totalRuns === 0 ? (
+                <div className="mt-4 rounded-xl border border-dashed border-[var(--border)] px-4 py-6 text-center">
+                  <p className="text-sm text-[var(--faint)]">今日还没有练习记录，先完成第 1 轮再来回顾。</p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('practice')}
+                    className="mt-3 rounded-lg bg-[rgb(var(--acc))] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 sm:text-sm"
+                  >
+                    去练习台开始第 1 轮
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-4 space-y-1.5">
+                  {todayReview.runs.map((r) => {
+                    const pLabel =
+                      SPIDER_PATTERNS.find((p) => p.id === r.pattern)?.shortLabel ?? r.pattern
+                    const badge = recordDrillBadge(r)
+                    const hasReport = savedReportIds.has(r.id)
+                    return (
+                      <div
+                        key={r.id}
+                        className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl border border-[var(--border)] bg-[var(--sunken)]/45 px-3 py-2 text-xs sm:text-sm"
+                      >
+                        <span className="font-bold tabular-nums text-[var(--text)]">
+                          {formatRunTime(r.evaluatedAt)}
+                        </span>
+                        <span className="font-medium">
+                          {pLabel} · {r.fullNeck ? '全品 1–12' : `${r.startFret}品`}
+                          {r.mode === 'free' ? ' · 自由爬' : r.mode === 'speed' ? ' · 稳拍评估' : ' · 跟弹体检'}
+                        </span>
+                        <span className="tabular-nums text-[var(--faint)]">
+                          {r.mode === 'free' && r.actualBpm ? `${r.actualBpm} BPM` : `${r.bpm} BPM`}
+                        </span>
+                        <span className="font-bold tabular-nums">
+                          {r.grade} · {r.score}分
+                        </span>
+                        <span className="tabular-nums text-[var(--faint)]">
+                          干净 {Math.round(r.cleanNoteRate * 100)}% · 打品 {r.buzzCount} · 串弦{' '}
+                          {r.bleedCount} · 闷音 {r.mutedCount}
+                        </span>
+                        {badge && (
+                          <span
+                            title={r.drillLabel}
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-bold sm:text-xs ${
+                              r.drillGraduated
+                                ? 'bg-emerald-500 text-white'
+                                : r.drillPassed
+                                  ? 'bg-[rgb(var(--acc))] text-white'
+                                  : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {badge}
+                          </span>
+                        )}
+                        <span className="ml-auto">
+                          {hasReport ? (
+                            <button
+                              type="button"
+                              onClick={() => openSavedReport(r)}
+                              className="rounded-lg border border-[rgb(var(--acc)/0.5)] bg-[rgb(var(--acc)/0.12)] px-2.5 py-1 text-[11px] font-semibold text-[rgb(var(--acc))] hover:bg-[rgb(var(--acc)/0.22)] sm:text-xs"
+                            >
+                              查看报告
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-[var(--faint)] sm:text-xs">仅摘要</span>
+                          )}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+
             {/* Cumulative Weak Zones Summary */}
             <section className="rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2303,7 +2758,9 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                 {cumulativeWeak.recommendedDrill && (
                   <button
                     type="button"
-                    onClick={() => applyDrill(cumulativeWeak.recommendedDrill!)}
+                    onClick={() =>
+                      applyDrill(cumulativeWeak.recommendedDrill!, cumulativeWeak.recommendedAcceptance)
+                    }
                     className="inline-flex items-center gap-1.5 rounded-xl bg-[rgb(var(--acc))] px-3.5 py-2 text-xs font-semibold text-white hover:opacity-90"
                   >
                     <Target className="size-3.5" aria-hidden />
@@ -2393,35 +2850,73 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                 history={history}
                 onRetry={() => void startSession(latestReport.mode)}
                 onAdjustBpm={(delta) => handleBpmChange(bpm + delta)}
-                onApplyDrill={(rec) => applyDrill(rec.drill)}
+                onApplyDrill={(rec) => applyDrill(rec.drill, rec.acceptance)}
                 onDrillString={handleDrillString}
                 canReplayTake={hasLastTake}
                 replayingTake={replayingTake}
                 onToggleReplayTake={toggleTakeReplay}
+                activeDrill={panelActiveDrill}
+                onExitDrill={exitDrill}
+                onGoTodayReview={goTodayReview}
               />
             )}
 
             {/* History Table */}
             {history.length > 0 && (
               <section className="rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-4 sm:p-5">
-                <h2 className="mb-3 text-base font-bold">最近练习记录</h2>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-bold">最近练习记录</h2>
+                  <div className="flex items-center rounded-lg border border-[var(--border)] bg-[var(--sunken)]/70 p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setHistoryView('today')}
+                      aria-pressed={historyView === 'today'}
+                      className={`rounded-md px-2.5 py-1 transition-colors ${
+                        historyView === 'today'
+                          ? 'bg-[var(--panel)] font-semibold text-[rgb(var(--acc))] shadow-xs'
+                          : 'text-[var(--muted)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      仅看今日
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHistoryView('all')}
+                      aria-pressed={historyView === 'all'}
+                      className={`rounded-md px-2.5 py-1 transition-colors ${
+                        historyView === 'all'
+                          ? 'bg-[var(--panel)] font-semibold text-[rgb(var(--acc))] shadow-xs'
+                          : 'text-[var(--muted)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      全部记录
+                    </button>
+                  </div>
+                </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[680px] text-left text-xs">
+                  <table className="w-full min-w-[780px] text-left text-xs">
                     <thead>
                       <tr className="border-b border-[var(--border)] text-[11px] text-[var(--faint)]">
-                        <th className="py-2 pr-3 font-medium">日期</th>
+                        <th className="py-2 pr-3 font-medium">时间</th>
                         <th className="py-2 pr-3 font-medium">指序 / 品位</th>
                         <th className="py-2 pr-3 font-medium">速度</th>
                         <th className="py-2 pr-3 font-medium">评分</th>
                         <th className="py-2 pr-3 font-medium">打品 / 串弦 / 闷音</th>
                         <th className="py-2 pr-3 font-medium">干净率</th>
+                        <th className="py-2 pr-3 font-medium">专项验收</th>
                         <th className="py-2 font-medium">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border)]/70">
-                      {[...history].reverse().slice(0, 20).map((r) => {
+                      {(historyView === 'today'
+                        ? [...history].reverse().filter((r) => r.dateKey === todayReview.dateKey)
+                        : [...history].reverse()
+                      )
+                        .slice(0, 20)
+                        .map((r) => {
                         const pLabel = SPIDER_PATTERNS.find((p) => p.id === r.pattern)?.shortLabel ?? r.pattern
                         const hasReport = savedReportIds.has(r.id)
+                        const drillBadge = recordDrillBadge(r)
                         return (
                           <tr
                             key={r.id}
@@ -2433,7 +2928,9 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                                 : 'hover:bg-[var(--sunken)]/40'
                             }
                           >
-                            <td className="py-2 pr-3 tabular-nums text-[var(--faint)]">{r.dateKey}</td>
+                            <td className="py-2 pr-3 tabular-nums text-[var(--faint)]">
+                              {r.dateKey} {formatRunTime(r.evaluatedAt)}
+                            </td>
                             <td className="py-2 pr-3 font-medium">
                               {pLabel} · {r.fullNeck ? '全品 1–12' : `${r.startFret}品`}
                               {r.mode === 'free' ? ' · 自由爬' : ''}
@@ -2451,6 +2948,24 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                               <span className={r.cleanNoteRate >= 0.85 ? 'font-semibold text-emerald-500' : 'font-semibold text-amber-500'}>
                                 {Math.round(r.cleanNoteRate * 100)}%
                               </span>
+                            </td>
+                            <td className="py-2 pr-3">
+                              {drillBadge ? (
+                                <span
+                                  title={r.drillLabel}
+                                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                                    r.drillGraduated
+                                      ? 'bg-emerald-500 text-white'
+                                      : r.drillPassed
+                                        ? 'bg-[rgb(var(--acc))] text-white'
+                                        : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {drillBadge}
+                                </span>
+                              ) : (
+                                <span className="text-[var(--faint)]">--</span>
+                              )}
                             </td>
                             <td className="py-2">
                               {hasReport ? (
@@ -2699,12 +3214,15 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
               history={history}
               onRetry={() => void startSession(latestReport.mode)}
               onAdjustBpm={(delta) => handleBpmChange(bpm + delta)}
-              onApplyDrill={(rec) => applyDrill(rec.drill)}
+              onApplyDrill={(rec) => applyDrill(rec.drill, rec.acceptance)}
               onDrillString={handleDrillString}
               onClose={() => setModalOpen(false)}
               canReplayTake={hasLastTake}
               replayingTake={replayingTake}
               onToggleReplayTake={toggleTakeReplay}
+              activeDrill={panelActiveDrill}
+              onExitDrill={exitDrill}
+              onGoTodayReview={goTodayReview}
             />
           </div>
         </div>

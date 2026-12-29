@@ -44,6 +44,11 @@ import CourseDrawer from '@/beginner/CourseDrawer'
 import EvalReportPanel from '@/beginner/EvalReportPanel'
 import Fretboard, { type DetectedMarker, type LabelMode } from '@/beginner/Fretboard'
 import LessonGuidePanel from '@/beginner/LessonGuidePanel'
+import {
+  computeLiveHandCue,
+  diagnoseFinalizeNoise,
+  diagnoseNoteAttempt,
+} from '@/beginner/liveCoaching'
 import RunSummaryCard from '@/beginner/RunSummaryCard'
 import TabStaff from '@/beginner/TabStaff'
 import {
@@ -111,8 +116,9 @@ function formatInputError(e: unknown): string {
 }
 
 interface InlineFeedback {
-  kind: 'ok' | 'bad' | 'info'
+  kind: 'ok' | 'bad' | 'warn' | 'info'
   text: string
+  detail?: string
 }
 
 export default function BeginnerPage({
@@ -165,6 +171,7 @@ export default function BeginnerPage({
   const [cursorIdx, setCursorIdx] = useState<number>(0)
   const [playheadBeat, setPlayheadBeat] = useState<number | null>(null)
   const [errorIdxs, setErrorIdxs] = useState<Set<number>>(new Set())
+  const [buzzIdxs, setBuzzIdxs] = useState<Set<number>>(new Set())
   const [demoIdxs, setDemoIdxs] = useState<number[]>([])
   const [demoPlaying, setDemoPlaying] = useState<boolean>(false)
   const [feedback, setFeedback] = useState<InlineFeedback | null>(null)
@@ -299,10 +306,13 @@ export default function BeginnerPage({
   const strumAttemptsRef = useRef<StrumAttemptRecord[]>([])
   const noteIdToIdxRef = useRef<Map<number, number>>(new Map())
   const errorIdxsRef = useRef<Set<number>>(new Set())
+  const buzzIdxsRef = useRef<Set<number>>(new Set())
   const gridStartSecRef = useRef<number | null>(null)
   const finishTimerRef = useRef<number | null>(null)
   const playheadRafRef = useRef<number>(0)
   const countInTimersRef = useRef<number[]>([])
+  const clickNodesRef = useRef<Set<{ osc: OscillatorNode; gain: GainNode }>>(new Set())
+  const sessionGenRef = useRef(0)
   const demoTimersRef = useRef<number[]>([])
   const demoGenRef = useRef(0)
   const lastUiPushRef = useRef(0)
@@ -358,7 +368,30 @@ export default function BeginnerPage({
   useEffect(() => { saveSwitchBest(switchBestMap) }, [switchBestMap])
   useEffect(() => { saveLastLessonId(selectedLessonId) }, [selectedLessonId])
 
+  const stopClicks = useCallback(() => {
+    for (const node of [...clickNodesRef.current]) {
+      node.osc.onended = null
+      try {
+        node.osc.stop()
+      } catch {
+        // already stopped / ended
+      }
+      try {
+        node.osc.disconnect()
+      } catch {
+        // ignore
+      }
+      try {
+        node.gain.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+    clickNodesRef.current.clear()
+  }, [])
+
   const clearTimers = useCallback(() => {
+    stopClicks()
     if (finishTimerRef.current !== null) {
       window.clearTimeout(finishTimerRef.current)
       finishTimerRef.current = null
@@ -373,7 +406,11 @@ export default function BeginnerPage({
     }
     countInTimersRef.current.forEach((t) => window.clearTimeout(t))
     countInTimersRef.current = []
-  }, [])
+  }, [stopClicks])
+
+  useEffect(() => {
+    if (!metronomeOn) stopClicks()
+  }, [metronomeOn, stopClicks])
 
   const stopDemo = useCallback(() => {
     demoGenRef.current++
@@ -458,6 +495,21 @@ export default function BeginnerPage({
     g.gain.setValueAtTime(accent ? 0.22 : 0.12, atCtxTime)
     g.gain.exponentialRampToValueAtTime(0.0001, atCtxTime + 0.04)
     osc.connect(g).connect(ctx.destination)
+    const entry = { osc, gain: g }
+    clickNodesRef.current.add(entry)
+    osc.onended = () => {
+      clickNodesRef.current.delete(entry)
+      try {
+        osc.disconnect()
+      } catch {
+        // ignore
+      }
+      try {
+        g.disconnect()
+      } catch {
+        // ignore
+      }
+    }
     osc.start(atCtxTime)
     osc.stop(atCtxTime + 0.045)
   }, [])
@@ -591,7 +643,62 @@ export default function BeginnerPage({
         return
       }
 
-      if (!sessionActiveRef.current) return
+      if (!sessionActiveRef.current) {
+        // 待机试音反馈：点开始前拨响也有动作级提示（绝不推进光标/不写入 attempts）。
+        const sbLesson = lessonRef.current
+        if (sbLesson.kind === 'chord_switch' || sbLesson.kind === 'strum') {
+          if (ev.postSamples && ev.sampleRate) {
+            let sbChordName: string | undefined
+            if (sbLesson.kind === 'chord_switch' && sbLesson.switchPair) {
+              sbChordName = sbLesson.switchPair[switchTargetIdxRef.current]
+            } else if (sbLesson.kind === 'strum') {
+              const sbStrums = strumEventsRef.current
+              sbChordName =
+                sbStrums[Math.min(cursorRef.current, Math.max(0, sbStrums.length - 1))]?.chordName
+            }
+            const sbChord = OPEN_CHORDS.find((c) => c.name === sbChordName)
+            if (sbChord) {
+              const sbVerdict = evaluateChordSpectrum(ev.postSamples, ev.sampleRate, sbChord, OPEN_MIDI)
+              if (sbVerdict.passed) {
+                setFeedback({
+                  kind: 'ok',
+                  text: '待机试扫：✓ 清晰！按 Space 开始',
+                  detail: '手型到位！按 Space 或点「跟弹学懂」正式开始',
+                })
+              } else {
+                setFeedback({
+                  kind: 'warn',
+                  text: `待机试扫 ${sbChord.name}：还没扫干净`,
+                  detail: sbVerdict.message,
+                })
+              }
+            }
+          }
+          return
+        }
+        const sbNotes = notesRef.current
+        if (sbNotes.length > 0) {
+          const sbIdx = Math.min(cursorRef.current, sbNotes.length - 1)
+          const expSb = sbNotes[sbIdx]
+          const diagSb = diagnoseNoteAttempt(
+            {
+              stringIdx: expSb.stringIdx,
+              fret: expSb.fret,
+              midi: expSb.midi,
+              leftFinger: leftFingerFor(expSb, sbNotes),
+              finger: expSb.finger,
+            },
+            { midi: ev.midi, cents: ev.cents, clarity: ev.clarity, passCents: PASS_CENTS },
+            { standby: true },
+          )
+          setFeedback({
+            kind: diagSb.kind,
+            text: diagSb.headline,
+            detail: diagSb.actionTip || undefined,
+          })
+        }
+        return
+      }
       const curLesson = lessonRef.current
 
       if (curLesson.kind === 'chord_switch' && curLesson.switchPair) {
@@ -737,6 +844,17 @@ export default function BeginnerPage({
         Math.abs(ev.cents ?? 999) <= PASS_CENTS &&
         (curLesson.kind !== 'chord_check' || ev.clarity >= 0.72)
 
+      const diag = diagnoseNoteAttempt(
+        {
+          stringIdx: exp.stringIdx,
+          fret: exp.fret,
+          midi: exp.midi,
+          leftFinger: leftFingerFor(exp, curNotes),
+          finger: exp.finger,
+        },
+        { midi: ev.midi, cents: ev.cents, clarity: ev.clarity, passCents: PASS_CENTS },
+      )
+
       const attempt: RecordedAttempt = {
         noteIdx: targetIdx,
         onsetTimeSec: effectiveOnsetSec,
@@ -782,12 +900,9 @@ export default function BeginnerPage({
         setCursorIdx(nextIdx)
         trackerRef.current?.setExpectedMidi(curNotes[nextIdx]?.midi ?? null)
         setFeedback({
-          kind: pitchOk ? 'ok' : 'bad',
-          text: pitchOk
-            ? `✓ ${midiToNoteName(exp.midi)} ${ev.cents !== null ? `${ev.cents > 0 ? '+' : ''}${ev.cents}c` : ''}`
-            : ev.midi !== null
-              ? `偏音：弹了 ${midiToNoteName(ev.midi)}（要 ${midiToNoteName(exp.midi)}）`
-              : `${6 - exp.stringIdx}弦发闷，按实再拨`,
+          kind: diag.kind,
+          text: diag.headline,
+          detail: diag.actionTip || undefined,
         })
         return
       }
@@ -797,8 +912,9 @@ export default function BeginnerPage({
         setErrorIdxs(new Set(errorIdxsRef.current))
         const next = targetIdx + 1
         setFeedback({
-          kind: 'ok',
-          text: `✓ ${6 - exp.stringIdx}弦 ${midiToNoteName(exp.midi)}${ev.cents !== null ? ` (${ev.cents > 0 ? '+' : ''}${ev.cents}c)` : ''}`,
+          kind: diag.kind,
+          text: diag.headline,
+          detail: diag.actionTip || undefined,
         })
         if (next >= curNotes.length) {
           cursorRef.current = curNotes.length
@@ -815,11 +931,9 @@ export default function BeginnerPage({
         errorIdxsRef.current.add(targetIdx)
         setErrorIdxs(new Set(errorIdxsRef.current))
         setFeedback({
-          kind: 'bad',
-          text:
-            ev.midi === null || ev.clarity < 0.72
-              ? `⚠ ${6 - exp.stringIdx}弦发闷/打品：指尖立起靠近品丝再拨`
-              : `弹成了 ${midiToNoteName(ev.midi)}，请拨 ${6 - exp.stringIdx}弦${exp.fret === 0 ? '空弦' : `${exp.fret}品`}`,
+          kind: diag.kind,
+          text: diag.headline,
+          detail: diag.actionTip || undefined,
         })
       }
     },
@@ -834,7 +948,30 @@ export default function BeginnerPage({
       existing.sustainMs = ev.sustainMs
       existing.peakDb = Math.max(existing.peakDb, ev.peakDb)
       existing.buzzRatio = ev.buzzRatio
+      existing.bleedRatio = ev.bleedRatio
+      existing.bleedMidi = ev.bleedMidi
+      existing.minBodyClarity = ev.minBodyClarity
       if (ev.avgClarity > 0) existing.clarity = Math.max(existing.clarity, ev.avgClarity)
+    }
+    const finNote = notesRef.current[idx]
+    if (finNote) {
+      const noise = diagnoseFinalizeNoise(
+        { stringIdx: finNote.stringIdx, fret: finNote.fret },
+        {
+          buzzRatio: ev.buzzRatio,
+          bleedRatio: ev.bleedRatio,
+          bleedMidi: ev.bleedMidi,
+          minBodyClarity: ev.minBodyClarity,
+          clarity: ev.avgClarity,
+        },
+      )
+      if (noise && sessionActiveRef.current && existing?.pitchOk) {
+        if (!buzzIdxsRef.current.has(idx)) {
+          buzzIdxsRef.current.add(idx)
+          setBuzzIdxs(new Set(buzzIdxsRef.current))
+        }
+        setFeedback({ kind: 'warn', text: noise.headline, detail: noise.actionTip })
+      }
     }
     noteIdToIdxRef.current.delete(ev.id)
   }, [])
@@ -1083,6 +1220,7 @@ export default function BeginnerPage({
   }, [handleNoteOnset, handleNoteFinalize])
 
   const resetSession = useCallback(() => {
+    sessionGenRef.current++
     if (sessionActiveRef.current && takeSampleCountRef.current > 0) {
       commitLastTake()
     }
@@ -1100,6 +1238,8 @@ export default function BeginnerPage({
     noteIdToIdxRef.current.clear()
     errorIdxsRef.current.clear()
     setErrorIdxs(new Set())
+    buzzIdxsRef.current.clear()
+    setBuzzIdxs(new Set())
     gridStartSecRef.current = null
     setFeedback(null)
     setReport(null)
@@ -1126,16 +1266,19 @@ export default function BeginnerPage({
       const mode = modeOverride ?? modeRef.current
       setPracticeMode(mode)
       modeRef.current = mode
-      setGuideExpanded(false)
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) setGuideExpanded(false)
       resetSession()
+      const gen = sessionGenRef.current
       takeChunksRef.current = []
       takeSampleCountRef.current = 0
 
       if (!handleRef.current) {
         await startListen()
+        if (gen !== sessionGenRef.current || !aliveRef.current) return
       }
       if (handleRef.current?.context.state === 'suspended') {
         await handleRef.current.context.resume().catch(() => undefined)
+        if (gen !== sessionGenRef.current || !aliveRef.current) return
       }
 
       sessionActiveRef.current = true
@@ -1564,6 +1707,56 @@ export default function BeginnerPage({
     return { a, b, anchors }
   }, [lesson.kind, lesson.switchPair])
 
+  const guideIdx = demoIdxs[0] ?? cursorIdx
+  const liveHandCue = useMemo(() => {
+    const clampedNoteIdx =
+      activeNotes.length > 0 ? Math.max(0, Math.min(guideIdx, activeNotes.length - 1)) : guideIdx
+    const cueNote = activeNotes[clampedNoteIdx]
+    const clampedStrumIdx =
+      activeStrumEvents.length > 0
+        ? Math.max(0, Math.min(guideIdx, activeStrumEvents.length - 1))
+        : guideIdx
+    const cueStrum =
+      lesson.kind === 'strum' ? (activeStrumEvents[clampedStrumIdx] ?? null) : null
+    const nextStrumEv =
+      lesson.kind === 'strum' ? (activeStrumEvents[clampedStrumIdx + 1] ?? null) : null
+    const switchTargetChord =
+      lesson.kind === 'chord_switch' && lesson.switchPair
+        ? (OPEN_CHORDS.find((c) => c.name === lesson.switchPair![switchTargetIdx]) ?? null)
+        : null
+    const switchNextChord =
+      lesson.kind === 'chord_switch' && lesson.switchPair
+        ? (OPEN_CHORDS.find((c) => c.name === lesson.switchPair![switchTargetIdx === 0 ? 1 : 0]) ??
+          null)
+        : null
+    const cueChord =
+      lesson.kind === 'chord_switch'
+        ? switchTargetChord
+        : lesson.kind === 'strum'
+          ? (OPEN_CHORDS.find((c) => c.name === cueStrum?.chordName) ?? null)
+          : cueNote?.chordName
+            ? (OPEN_CHORDS.find((c) => c.name === cueNote.chordName) ?? null)
+            : null
+    return computeLiveHandCue({
+      lesson,
+      activeNotes,
+      cursorIdx: clampedNoteIdx,
+      activeChord: cueChord,
+      activeStrum: cueStrum,
+      nextStrum: nextStrumEv,
+      switchTargetChord,
+      switchNextChord,
+      anchorStrings: switchPairChords?.anchors ?? null,
+    })
+  }, [
+    activeNotes,
+    activeStrumEvents,
+    guideIdx,
+    lesson,
+    switchPairChords,
+    switchTargetIdx,
+  ])
+
   const speedPresets = [
     { label: '慢 70%', bpm: Math.max(40, Math.round(lesson.targetBpm * 0.7)) },
     { label: '中 85%', bpm: Math.max(40, Math.round(lesson.targetBpm * 0.85)) },
@@ -1588,9 +1781,27 @@ export default function BeginnerPage({
   const stageBorderClass =
     feedback?.kind === 'ok'
       ? 'border-emerald-500/60'
-      : feedback?.kind === 'bad'
+      : feedback?.kind === 'bad' || feedback?.kind === 'warn'
         ? 'border-amber-500/60'
         : 'border-[var(--border2)]'
+
+  const isLessonCompleted = completedLessons.includes(lesson.id)
+  const systemPassRule = useMemo(() => {
+    if (lesson.kind === 'chord_switch') {
+      const need = Math.min(lesson.switchTargetPerMin ?? 25, 20)
+      return `点「60秒挑战」，1分钟内干净切换 ≥ ${need} 次自动通关`
+    }
+    if (lesson.kind === 'strum') {
+      return '选「全部」范围，跟弹或稳拍命中 ≥ 75% 且漏拍 ≤ 20% 自动通关'
+    }
+    if (lesson.evalKind) {
+      return '选「全部」范围完成一轮，综合评估 ≥ 75 分自动通关'
+    }
+    if (lesson.kind === 'chord_check') {
+      return '逐弦验音完整走完（命中 ≥ 80% 清晰无闷音）自动通关'
+    }
+    return '选「全部」范围弹完，跟弹或稳拍命中 ≥ 80%（稳拍平均偏差 ≤ 95ms）自动通关'
+  }, [lesson.evalKind, lesson.kind, lesson.switchTargetPerMin])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1636,10 +1847,19 @@ export default function BeginnerPage({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="truncate text-sm font-bold sm:text-base">{lesson.title}</h1>
-                {completedLessons.includes(lesson.id) && (
-                  <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-300">
-                    已掌握
+                {isLessonCompleted ? (
+                  <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                    ✓ 已通关
                   </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setGuideExpanded(true)}
+                    title={systemPassRule}
+                    className="hidden shrink-0 rounded-full border border-[rgb(var(--acc)/0.35)] bg-[rgb(var(--acc)/0.08)] px-2 py-0.5 text-[11px] font-medium text-[rgb(var(--acc))] hover:bg-[rgb(var(--acc)/0.16)] xl:inline-block"
+                  >
+                    通关：{lesson.kind === 'chord_switch' ? `60秒切 ≥${Math.min(lesson.switchTargetPerMin ?? 25, 20)}次` : lesson.evalKind ? '综合 ≥75分' : lesson.kind === 'strum' ? '全课命中 ≥75%' : '全课命中 ≥80%'}
+                  </button>
                 )}
               </div>
             </div>
@@ -1772,18 +1992,11 @@ export default function BeginnerPage({
         </div>
       </div>
 
-      {/* 2. Center Hero Practice Stage */}
-      <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3 lg:px-6">
-        <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center gap-3">
-          {/* Structured Lesson Teaching Guide */}
-          <LessonGuidePanel
-            key={lesson.id}
-            lesson={lesson}
-            expanded={guideExpanded}
-            onToggle={() => setGuideExpanded((v) => !v)}
-          />
-
-          {/* Optional 1-line sub-config strip */}
+      {/* 2. Main Body: Single-Viewport Desktop Stage + Docked Right Tutorial Sidebar */}
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-2 lg:px-5">
+          <div className="mx-auto flex min-h-0 w-full max-w-[1440px] flex-1 flex-col gap-2 overflow-hidden">
+            {/* Optional 1-line sub-config strip */}
           {(lesson.evalKind === 'f532132' ||
             lesson.arp53231323 ||
             lesson.travisStage ||
@@ -1900,12 +2113,12 @@ export default function BeginnerPage({
             </div>
           )}
 
-          {/* Hero Stage Card */}
+          {/* Hero Stage Card (flex-1 so Prompt + HandCue + Fretboard + TabStaff fit in 1 viewport!) */}
           <section
-            className={`relative overflow-hidden rounded-2xl border bg-[var(--panel)] shadow-sm transition-colors ${stageBorderClass}`}
+            className={`relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border bg-[var(--panel)] shadow-sm transition-colors ${stageBorderClass}`}
           >
             {/* Arm's-Length Prompt Banner */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--sunken)]/40 px-4 py-3 sm:px-5">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--sunken)]/40 px-4 py-2">
               {lesson.kind === 'chord_check' ? (
                 <div className="flex items-center gap-3">
                   <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--acc))] text-base font-bold text-white">
@@ -1985,13 +2198,34 @@ export default function BeginnerPage({
 
               {/* Right-aligned Feedback Pill + Subtle Display Toggles */}
               <div className="ml-auto flex flex-wrap items-center gap-2">
+                {livePitch &&
+                  lesson.kind !== 'strum' &&
+                  lesson.kind !== 'chord_switch' &&
+                  (() => {
+                    const absCents = Math.abs(Math.round(livePitch.cents))
+                    const signedCents = `${livePitch.cents > 0 ? '+' : ''}${Math.round(livePitch.cents)}c`
+                    return (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-bold tabular-nums ${
+                          absCents <= 10
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                            : absCents <= 25
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                              : 'bg-red-500/15 text-red-600 dark:text-red-300'
+                        }`}
+                        title="实时音准偏差"
+                      >
+                        {signedCents}
+                      </span>
+                    )
+                  })()}
                 {feedback && (
                   <span
                     key={feedback.text}
                     className={`gx-pop rounded-full px-3 py-1 text-xs font-semibold ${
                       feedback.kind === 'ok'
                         ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                        : feedback.kind === 'bad'
+                        : feedback.kind === 'bad' || feedback.kind === 'warn'
                           ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
                           : 'bg-[var(--sunken)] text-[var(--muted)]'
                     }`}
@@ -2049,12 +2283,47 @@ export default function BeginnerPage({
             </div>
 
             {/* Thin progress bar across banner bottom */}
-            <div className="h-[3px] w-full bg-[var(--track)]">
+            <div className="h-[3px] w-full shrink-0 bg-[var(--track)]">
               <div
                 className="h-full bg-[rgb(var(--acc))] transition-all duration-150"
                 style={{ width: `${progressPct}%` }}
               />
             </div>
+
+            {/* 此刻摆手指令条（紧凑一行：左手 / 右手 / 下一拍） */}
+            <div className="grid shrink-0 gap-1.5 border-b border-[var(--border)] bg-[var(--sunken)]/35 px-4 py-1.5 text-xs sm:grid-cols-3">
+              <p className="min-w-0 leading-snug text-[var(--text)]">
+                <span className="mr-1 font-bold text-[rgb(var(--acc))]">左手</span>
+                {liveHandCue.leftAction}
+                {liveHandCue.leftKeepFingers.length > 0 && (
+                  <span className="ml-1.5 whitespace-nowrap rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-300">
+                    保留 {liveHandCue.leftKeepFingers.join('/')}指
+                  </span>
+                )}
+              </p>
+              <p className="min-w-0 leading-snug text-[var(--text)]">
+                <span className="mr-1 font-bold text-[rgb(var(--acc))]">右手</span>
+                {liveHandCue.rightAction}
+              </p>
+              <p className="min-w-0 leading-snug text-[var(--muted)]">
+                <span className="mr-1 font-bold text-[var(--faint)]">下一拍</span>
+                {liveHandCue.nextPreview || '—'}
+              </p>
+            </div>
+            {feedback?.detail && (
+              <div
+                className={`shrink-0 truncate border-b border-[var(--border)] px-4 py-1 text-xs font-semibold ${
+                  feedback.kind === 'ok'
+                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : feedback.kind === 'bad' || feedback.kind === 'warn'
+                      ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                      : 'bg-[var(--sunken)]/40 text-[var(--muted)]'
+                }`}
+                title={feedback.detail}
+              >
+                {feedback.detail}
+              </div>
+            )}
 
             {/* Centered Count-In Overlay */}
             {countInLeft > 0 && (
@@ -2072,9 +2341,9 @@ export default function BeginnerPage({
             )}
 
             {/* Instrument Stage Body */}
-            <div className="p-4 sm:p-5">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {lesson.kind === 'chord_check' ? (
-                <div className="flex flex-wrap items-center justify-center gap-6 lg:justify-start">
+                <div className="flex min-h-0 flex-1 flex-wrap items-center justify-center gap-6 overflow-y-auto p-3 sm:p-4 lg:justify-start">
                   <div className="flex flex-wrap gap-4">
                     {(lesson.chordNames ?? []).map((name) => {
                       const chord = OPEN_CHORDS.find((c) => c.name === name)
@@ -2152,7 +2421,7 @@ export default function BeginnerPage({
                   </div>
                 </div>
               ) : lesson.kind === 'chord_switch' && switchPairChords ? (
-                <div className="flex flex-col items-center gap-4 py-2">
+                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto p-3">
                   <div className="flex flex-wrap items-center justify-center gap-6 sm:gap-10">
                     <ChordDiagram
                       chord={switchPairChords.a}
@@ -2179,7 +2448,7 @@ export default function BeginnerPage({
                   </div>
                 </div>
               ) : lesson.kind === 'strum' ? (
-                <div className="flex flex-wrap items-center gap-5 py-2">
+                <div className="flex min-h-0 flex-1 flex-wrap items-center gap-5 overflow-y-auto p-3 sm:p-4">
                   {activeChordObj && <ChordDiagram chord={activeChordObj} size="md" highlighted />}
                   <div className="min-w-64 flex-1">
                     {uniqueBars.length > 1 && (
@@ -2236,6 +2505,7 @@ export default function BeginnerPage({
                             Math.min(cursorIdx, Math.max(0, activeStrumEvents.length - 1))
                       }
                       strumErrorIdxs={errorIdxs}
+                      buzzIdxs={buzzIdxs}
                       onSelectIdx={(i) => {
                         cursorRef.current = i
                         setCursorIdx(i)
@@ -2245,9 +2515,10 @@ export default function BeginnerPage({
                 </div>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center gap-4">
+                  {/* Flexible Fretboard Area (adapts to viewport, never pushes TabStaff off-screen) */}
+                  <div className="flex min-h-[130px] flex-1 items-center gap-3 px-3 py-1.5">
                     {activeChordObj && (
-                      <div className="hidden sm:block">
+                      <div className="hidden shrink-0 sm:block">
                         <ChordDiagram
                           chord={activeChordObj}
                           size="sm"
@@ -2255,7 +2526,7 @@ export default function BeginnerPage({
                         />
                       </div>
                     )}
-                    <div className="h-[260px] min-w-0 flex-1 sm:h-[300px]">
+                    <div className="h-full max-h-[260px] min-w-0 flex-1">
                       <Fretboard
                         notes={activeNotes}
                         targetIdx={Math.min(cursorIdx, Math.max(0, activeNotes.length - 1))}
@@ -2266,14 +2537,16 @@ export default function BeginnerPage({
                         showLeftFinger={showLeftFinger}
                         detectedPositions={detectedMarkers}
                         errorIdxs={errorIdxs}
+                        buzzIdxs={buzzIdxs}
                         maxFret={maxFretNeeded}
                       />
                     </div>
                   </div>
 
-                  <div className="mt-3 border-t border-[var(--border)] pt-3">
+                  {/* Compact TabStaff Dock (always visible in single viewport) */}
+                  <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/20 px-3 py-1.5">
                     {uniqueBars.length > 1 && (
-                      <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                         <span className="text-[var(--faint)]">练习范围：</span>
                         <button
                           type="button"
@@ -2307,6 +2580,11 @@ export default function BeginnerPage({
                             {b.chordName ? `${b.chordName}·` : ''}第{b.barIdx + 1}小节
                           </button>
                         ))}
+                        {loopBarIdx !== null && (
+                          <span className="ml-auto text-[10px] font-medium text-amber-600 dark:text-amber-300">
+                            单节精练中 · 切回「全部」走完即可通关
+                          </span>
+                        )}
                       </div>
                     )}
                     <TabStaff
@@ -2321,6 +2599,7 @@ export default function BeginnerPage({
                             )
                       }
                       errorIdxs={errorIdxs}
+                      buzzIdxs={buzzIdxs}
                       playheadBeat={playheadBeat}
                       loopBarIdx={loopBarIdx}
                       onToggleLoopBar={(b) => {
@@ -2339,7 +2618,22 @@ export default function BeginnerPage({
               )}
             </div>
           </section>
+          </div>
         </div>
+
+        {/* Right-Hand Docked Collapsible Teaching Sidebar (never pushes Fretboard off-screen) */}
+        <LessonGuidePanel
+          key={lesson.id}
+          lesson={lesson}
+          expanded={guideExpanded}
+          onToggle={() => setGuideExpanded((v) => !v)}
+          highlightLeftFinger={guideNote ? leftFingerFor(guideNote, activeNotes) : null}
+          highlightRightFinger={guideNote?.finger ?? null}
+          keepLeftFingers={liveHandCue.leftKeepFingers}
+          positionTag={liveHandCue.positionTag}
+          isCompleted={isLessonCompleted}
+          systemPassRule={systemPassRule}
+        />
       </main>
 
       {/* 3. Bottom Fixed Transport Dock */}

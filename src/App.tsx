@@ -25,6 +25,7 @@ import BeginnerPage from '@/pages/Beginner'
 import SettingsPage from '@/pages/Settings'
 import SpiderWalkPage from '@/pages/SpiderWalk'
 import TunerPage from '@/pages/Tuner'
+import { listSpiderRuns } from '@/db/spiderDb'
 import { computeDailyStats, summarizeCumulativeWeakZones } from '@/spider/diagnostics'
 import { loadSpiderHistory, loadSpiderPrefs } from '@/spider/storage'
 
@@ -32,10 +33,28 @@ type ViewId = 'home' | 'beginner' | 'spider' | 'tuner' | 'arranger' | 'debug' | 
 
 const panel = 'rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-5'
 
-function DashboardView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
+function DashboardView({
+  onNavigate,
+  onOpenTodayReview,
+}: {
+  onNavigate: (v: ViewId) => void
+  onOpenTodayReview?: () => void
+}) {
   const completed = useMemo(() => loadCompleted(), [])
   const audioPrefs = useMemo(() => loadAudioPrefs(), [])
-  const spiderHistory = useMemo(() => loadSpiderHistory(), [])
+  const [spiderHistory, setSpiderHistory] = useState(() => loadSpiderHistory())
+
+  useEffect(() => {
+    let cancelled = false
+    void listSpiderRuns()
+      .then((listed) => {
+        if (!cancelled && listed.runs.length > 0) setSpiderHistory(listed.runs)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const spiderPrefs = useMemo(() => loadSpiderPrefs(), [])
   const spiderStats = useMemo(() => computeDailyStats(spiderHistory, spiderPrefs.dailyGoal), [spiderHistory, spiderPrefs.dailyGoal])
   const spiderWeak = useMemo(() => summarizeCumulativeWeakZones(spiderHistory, 10), [spiderHistory])
@@ -149,6 +168,13 @@ function DashboardView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
               </button>
               <button
                 type="button"
+                onClick={() => (onOpenTodayReview ? onOpenTodayReview() : onNavigate('spider'))}
+                className="rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-4 py-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--track)]"
+              >
+                查看今日回顾
+              </button>
+              <button
+                type="button"
                 onClick={() => onNavigate('debug')}
                 className="rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-4 py-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--track)]"
               >
@@ -190,7 +216,23 @@ function DashboardView({ onNavigate }: { onNavigate: (v: ViewId) => void }) {
 
 export default function App() {
   const [view, setView] = useState<ViewId>('beginner')
+  const [spiderInitialTab, setSpiderInitialTab] = useState<'practice' | 'report'>('practice')
+  const [spiderNavSignal, setSpiderNavSignal] = useState(0)
   const [metronomeOpen, setMetronomeOpen] = useState(false)
+
+  const openSpiderTodayReview = () => {
+    setSpiderInitialTab('report')
+    setSpiderNavSignal((s) => s + 1)
+    setView('spider')
+  }
+
+  const handleNavigate = (v: ViewId) => {
+    if (v === 'spider') {
+      setSpiderInitialTab('practice')
+      setSpiderNavSignal((s) => s + 1)
+    }
+    setView(v)
+  }
   const metRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -250,7 +292,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setView(item.id)}
+                  onClick={() => handleNavigate(item.id)}
                   className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs transition-colors ${
                     active
                       ? 'bg-[var(--panel)] font-semibold text-[rgb(var(--acc))] shadow-sm'
@@ -304,10 +346,14 @@ export default function App() {
           ) : view === 'beginner' ? (
             <BeginnerPage
               onOpenSettings={() => setView('settings')}
-              onOpenSpider={() => setView('spider')}
+              onOpenSpider={() => handleNavigate('spider')}
             />
           ) : view === 'spider' ? (
-            <SpiderWalkPage onOpenSettings={() => setView('settings')} />
+            <SpiderWalkPage
+              onOpenSettings={() => setView('settings')}
+              initialTab={spiderInitialTab}
+              navSignal={spiderNavSignal}
+            />
           ) : view === 'arranger' ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               <ArrangerPage />
@@ -317,7 +363,7 @@ export default function App() {
               <SettingsPage onGoLearn={() => setView('beginner')} />
             </div>
           ) : (
-            <DashboardView onNavigate={setView} />
+            <DashboardView onNavigate={handleNavigate} onOpenTodayReview={openSpiderTodayReview} />
           )}
         </div>
 
@@ -330,7 +376,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setView(item.id)}
+                onClick={() => handleNavigate(item.id)}
                 className={`flex min-h-11 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] ${
                   active ? 'font-semibold text-[rgb(var(--acc))]' : 'text-[var(--faint)]'
                 }`}

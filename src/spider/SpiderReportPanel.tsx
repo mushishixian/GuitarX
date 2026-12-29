@@ -18,6 +18,8 @@ import type { EvalReport, GradeLetter } from '@/beginner/evaluation'
 import { midiToNoteName, type SpiderPatternId } from '@/beginner/lessons'
 import {
   buildSpiderRecommendations,
+  type DrillAcceptanceCriteria,
+  type DrillEvaluationResult,
   type SpiderRunRecord,
   type WeakAreaRecommendation,
 } from '@/spider/diagnostics'
@@ -36,6 +38,9 @@ interface SpiderReportPanelProps {
   replayingTake?: boolean
   onToggleReplayTake?: () => void
   inline?: boolean
+  activeDrill?: { criteria: DrillAcceptanceCriteria; result?: DrillEvaluationResult | null } | null
+  onExitDrill?: () => void
+  onGoTodayReview?: () => void
 }
 
 const GRADE_STYLE: Record<GradeLetter, string> = {
@@ -66,6 +71,9 @@ export default function SpiderReportPanel({
   replayingTake = false,
   onToggleReplayTake,
   inline = false,
+  activeDrill,
+  onExitDrill,
+  onGoTodayReview,
 }: SpiderReportPanelProps) {
   const [showMetrics, setShowMetrics] = useState(true)
 
@@ -212,6 +220,15 @@ export default function SpiderReportPanel({
               <RotateCcw className="size-4" aria-hidden />
               再测一轮
             </button>
+            {!inline && onGoTodayReview && (
+              <button
+                type="button"
+                onClick={onGoTodayReview}
+                className="flex items-center gap-1.5 rounded-lg border border-[rgb(var(--acc)/0.5)] bg-[rgb(var(--acc)/0.12)] px-3 py-2 text-xs font-semibold text-[rgb(var(--acc))] hover:bg-[rgb(var(--acc)/0.22)] sm:text-sm"
+              >
+                今日回顾
+              </button>
+            )}
             {onClose && !inline && (
               <button
                 type="button"
@@ -224,6 +241,86 @@ export default function SpiderReportPanel({
             )}
           </div>
         </div>
+
+        {!inline && (
+          <p className="text-xs leading-relaxed text-[var(--faint)] sm:text-sm">
+            关闭后可随时在「练习台 → 上次报告」或「今日回顾与评估」重看今天每轮记录。
+          </p>
+        )}
+
+        {activeDrill?.result && (
+          <div
+            className={`rounded-xl border p-4 sm:p-5 ${
+              activeDrill.result.graduated
+                ? 'border-emerald-500/50 bg-emerald-500/10'
+                : activeDrill.result.passed
+                  ? 'border-[rgb(var(--acc)/0.45)] bg-[rgb(var(--acc)/0.08)]'
+                  : 'border-amber-500/45 bg-amber-500/8'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-sm font-bold text-[var(--text)] sm:text-base">专项验收结果</h4>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-bold sm:text-sm ${
+                  activeDrill.result.graduated
+                    ? 'bg-emerald-500 text-white'
+                    : activeDrill.result.passed
+                      ? 'bg-[rgb(var(--acc))] text-white'
+                      : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                {activeDrill.result.graduated
+                  ? '已过关'
+                  : activeDrill.result.passed
+                    ? `本轮达标 ${activeDrill.result.consecutivePasses}/${activeDrill.result.requiredPasses}`
+                    : '未达标'}
+              </span>
+              <span className="text-xs font-medium text-[var(--muted)] sm:text-sm">
+                {activeDrill.criteria.label}
+              </span>
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-[var(--muted)] sm:text-sm">
+              {activeDrill.result.summary}
+            </p>
+            <ul className="mt-2.5 grid gap-1.5 sm:grid-cols-2">
+              {activeDrill.result.checks.map((check) => (
+                <li
+                  key={check.key}
+                  className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--panel)]/80 px-2.5 py-1.5 text-xs sm:text-sm"
+                >
+                  {check.passed ? (
+                    <CheckCircle2 className="size-4 shrink-0 text-emerald-500" aria-hidden />
+                  ) : (
+                    <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-red-500/15 text-[11px] font-bold text-red-500" aria-hidden>
+                      ✗
+                    </span>
+                  )}
+                  <span className="tabular-nums">
+                    <span className="font-semibold">{check.label}</span>：目标 {check.targetText}
+                    <span className="text-[var(--faint)]"> · 实测 {check.actualText}</span>
+                    <span className={check.passed ? 'ml-1 font-bold text-emerald-500' : 'ml-1 font-bold text-red-500'}>
+                      {check.passed ? '✓' : '✗'}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {activeDrill.result.graduated && (onExitDrill || onGoTodayReview) && (
+              <div className="mt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExitDrill?.()
+                    onGoTodayReview?.()
+                  }}
+                  className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500 sm:text-sm"
+                >
+                  {onGoTodayReview ? '结束专项，去今日回顾' : '结束专项'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 2. Noise & Cleanliness Dedicated Card */}
         <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/45 p-4 sm:p-5">
@@ -302,6 +399,10 @@ export default function SpiderReportPanel({
                         <span className="text-sm font-bold text-[var(--text)]">{rec.title}</span>
                       </div>
                       <p className="mt-1.5 text-xs leading-relaxed text-[var(--faint)] sm:text-sm">{rec.reason}</p>
+                    </div>
+                    <div className="rounded-lg border border-[rgb(var(--acc)/0.35)] bg-[rgb(var(--acc)/0.08)] px-3 py-2 text-xs leading-relaxed text-[var(--text)] sm:text-sm">
+                      <span className="font-bold text-[rgb(var(--acc))]">验收标准：</span>
+                      {rec.acceptance.summary}
                     </div>
                     <button
                       type="button"

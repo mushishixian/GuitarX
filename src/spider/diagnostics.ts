@@ -27,6 +27,58 @@ export interface SpiderDrillConfig {
   fullNeck?: boolean
 }
 
+export interface DrillAcceptanceCriteria {
+  label: string
+  category: WeakAreaRecommendation['category'] | 'manual'
+  minScore: number
+  minCleanRate: number
+  maxBuzz?: number
+  maxBleed?: number
+  maxMuted?: number
+  targetBpm?: number
+  maxCrossingPenaltyMs?: number
+  maxWeakFingerRelDb?: number
+  targetFinger?: string
+  requiredPasses: number
+  summary: string
+}
+
+export interface DrillCriterionCheck {
+  key: string
+  label: string
+  targetText: string
+  actualText: string
+  passed: boolean
+}
+
+export interface DrillEvaluationResult {
+  label: string
+  passed: boolean
+  checks: DrillCriterionCheck[]
+  consecutivePasses: number
+  requiredPasses: number
+  graduated: boolean
+  summary: string
+}
+
+export interface TodayReviewSummary {
+  dateKey: string
+  runs: SpiderRunRecord[]
+  totalRuns: number
+  dailyGoal: number
+  goalDone: boolean
+  bestScore: number | null
+  avgScore: number | null
+  avgCleanRate: number | null
+  totalBuzz: number
+  totalBleed: number
+  totalMuted: number
+  drillRunsCount: number
+  drillPassedCount: number
+  drillGraduatedCount: number
+  scoreDelta: number | null
+}
+
 export interface WeakAreaRecommendation {
   id: string
   severity: 'high' | 'medium' | 'low'
@@ -43,6 +95,7 @@ export interface WeakAreaRecommendation {
     enableLoop: boolean
     fullNeck?: boolean
   }
+  acceptance: DrillAcceptanceCriteria
 }
 
 export interface SpiderRunRecord {
@@ -69,6 +122,11 @@ export interface SpiderRunRecord {
   stringScores: Array<{ stringIdx: number; score: number; buzzCount: number; bleedCount: number }>
   fingerStats: Array<{ finger: string; hitRate: number; relDb: number | null; buzzCount: number }>
   weakestCrossing: { fromStringIdx: number; toStringIdx: number; label: string; penaltyMs: number } | null
+  drillLabel?: string
+  drillPassed?: boolean
+  drillGraduated?: boolean
+  drillProgress?: string
+  drillChecks?: DrillCriterionCheck[]
 }
 
 export interface DailySpiderStats {
@@ -105,6 +163,7 @@ export interface CumulativeWeakSummary {
   topWeakStrings: number[]
   weakestFinger: string | null
   recommendedDrill: WeakAreaRecommendation['drill'] | null
+  recommendedAcceptance: DrillAcceptanceCriteria | null
   summaryText: string
 }
 
@@ -127,6 +186,217 @@ function uniqueSorted(arr: number[]): number[] {
   return [...new Set(arr.filter((s) => s >= 0 && s <= 5))].sort((a, b) => a - b)
 }
 
+export function formatAcceptanceSummary(c: Omit<DrillAcceptanceCriteria, 'summary'>): string {
+  const parts: string[] = [
+    `分数 ≥${c.minScore}`,
+    `干净率 ≥${Math.round(c.minCleanRate * 100)}%`,
+  ]
+  if (c.maxBuzz !== undefined) parts.push(c.maxBuzz === 0 ? '打品 =0' : `打品 ≤${c.maxBuzz}`)
+  if (c.maxBleed !== undefined) parts.push(c.maxBleed === 0 ? '串弦 =0' : `串弦 ≤${c.maxBleed}`)
+  if (c.maxMuted !== undefined) parts.push(c.maxMuted === 0 ? '闷音 =0' : `闷音 ≤${c.maxMuted}`)
+  if (c.maxCrossingPenaltyMs !== undefined) parts.push(`慢跨弦 ≤${c.maxCrossingPenaltyMs}ms`)
+  if (c.maxWeakFingerRelDb !== undefined) {
+    parts.push(`${c.targetFinger ?? '弱指'} ≥${c.maxWeakFingerRelDb}dB`)
+  }
+  if (c.targetBpm !== undefined) parts.push(`速度 ≥${c.targetBpm} BPM`)
+  parts.push(`连过 ${c.requiredPasses} 轮`)
+  return parts.join(' · ')
+}
+
+function makeAcceptance(
+  c: Omit<DrillAcceptanceCriteria, 'summary'>,
+): DrillAcceptanceCriteria {
+  return { ...c, summary: formatAcceptanceSummary(c) }
+}
+
+export function buildStringDrillAcceptance(stringIdx: number, bpm: number): DrillAcceptanceCriteria {
+  return makeAcceptance({
+    label: `${6 - stringIdx}弦单弦循环强化`,
+    category: 'string',
+    minScore: 82,
+    minCleanRate: 0.9,
+    maxBuzz: 0,
+    maxMuted: 0,
+    targetBpm: bpm,
+    requiredPasses: 2,
+  })
+}
+
+export function evaluateDrillAcceptance(
+  report: EvalReport,
+  criteria: DrillAcceptanceCriteria,
+  prevConsecutivePasses = 0,
+): DrillEvaluationResult {
+  const spiderMetrics = report.metrics.kind === 'spider' ? report.metrics : null
+  const checks: DrillCriterionCheck[] = []
+
+  checks.push({
+    key: 'score',
+    label: '分数',
+    targetText: `≥${criteria.minScore}分`,
+    actualText: `${report.overallScore}分`,
+    passed: report.overallScore >= criteria.minScore,
+  })
+
+  const cleanRate = spiderMetrics?.cleanNoteRate ?? 1
+  checks.push({
+    key: 'cleanRate',
+    label: '干净率',
+    targetText: `≥${Math.round(criteria.minCleanRate * 100)}%`,
+    actualText: `${Math.round(cleanRate * 100)}%`,
+    passed: cleanRate >= criteria.minCleanRate,
+  })
+
+  if (criteria.maxBuzz !== undefined) {
+    const actual = spiderMetrics?.buzzCount ?? 0
+    checks.push({
+      key: 'buzz',
+      label: '打品',
+      targetText: criteria.maxBuzz === 0 ? '=0' : `≤${criteria.maxBuzz}`,
+      actualText: `${actual}`,
+      passed: actual <= criteria.maxBuzz,
+    })
+  }
+
+  if (criteria.maxBleed !== undefined) {
+    const actual = spiderMetrics?.bleedCount ?? 0
+    checks.push({
+      key: 'bleed',
+      label: '串弦',
+      targetText: criteria.maxBleed === 0 ? '=0' : `≤${criteria.maxBleed}`,
+      actualText: `${actual}`,
+      passed: actual <= criteria.maxBleed,
+    })
+  }
+
+  if (criteria.maxMuted !== undefined) {
+    const actual = report.mutedNotes
+    checks.push({
+      key: 'muted',
+      label: '闷音',
+      targetText: criteria.maxMuted === 0 ? '=0' : `≤${criteria.maxMuted}`,
+      actualText: `${actual}`,
+      passed: actual <= criteria.maxMuted,
+    })
+  }
+
+  if (criteria.maxCrossingPenaltyMs !== undefined) {
+    const actual = spiderMetrics?.worstCrossing?.penaltyMs ?? 0
+    checks.push({
+      key: 'crossing',
+      label: '慢跨弦耗时',
+      targetText: `≤${criteria.maxCrossingPenaltyMs}ms`,
+      actualText: `${actual}ms`,
+      passed: actual <= criteria.maxCrossingPenaltyMs,
+    })
+  }
+
+  if (criteria.maxWeakFingerRelDb !== undefined) {
+    const fingerLabel = criteria.targetFinger ?? '弱指'
+    const stat = criteria.targetFinger
+      ? report.fingerStats.find((f) => f.finger === criteria.targetFinger)
+      : [...report.fingerStats]
+          .filter((f) => f.relDb !== null)
+          .sort((a, b) => (a.relDb ?? 0) - (b.relDb ?? 0))[0]
+    const relDb = stat?.relDb ?? null
+    checks.push({
+      key: 'weakFinger',
+      label: `${fingerLabel}音量`,
+      targetText: `≥${criteria.maxWeakFingerRelDb}dB`,
+      actualText: relDb !== null ? `${relDb}dB` : '无数据',
+      passed: relDb !== null && relDb >= criteria.maxWeakFingerRelDb,
+    })
+  }
+
+  if (criteria.targetBpm !== undefined) {
+    const actualBpm = report.mode === 'free' ? (report.actualBpm ?? report.bpm) : report.bpm
+    checks.push({
+      key: 'bpm',
+      label: '速度',
+      targetText: `≥${criteria.targetBpm} BPM`,
+      actualText: `${actualBpm} BPM`,
+      passed: actualBpm >= criteria.targetBpm,
+    })
+  }
+
+  const passed = checks.every((c) => c.passed)
+  const consecutivePasses = passed ? prevConsecutivePasses + 1 : 0
+  const graduated = consecutivePasses >= criteria.requiredPasses
+  let summary: string
+  if (graduated) {
+    summary = `已过关！「${criteria.label}」已连续 ${consecutivePasses}/${criteria.requiredPasses} 轮达标`
+  } else if (passed) {
+    summary = `本轮达标（${consecutivePasses}/${criteria.requiredPasses}）：「${criteria.label}」还差 ${criteria.requiredPasses - consecutivePasses} 轮连续达标即可过关`
+  } else {
+    const failedLabels = checks.filter((c) => !c.passed).map((c) => c.label)
+    summary = `未达标：${failedLabels.length > 0 ? `${failedLabels.join('、')}未满足` : '未满足验收标准'}，连续达标清零，继续强化「${criteria.label}」`
+  }
+
+  return {
+    label: criteria.label,
+    passed,
+    checks,
+    consecutivePasses,
+    requiredPasses: criteria.requiredPasses,
+    graduated,
+    summary,
+  }
+}
+
+export function formatRunTime(evaluatedAt: number): string {
+  const d = new Date(evaluatedAt)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
+}
+
+export function computeTodayReview(
+  history: readonly SpiderRunRecord[],
+  dailyGoal = 3,
+  nowMs = Date.now(),
+): TodayReviewSummary {
+  const dateKey = todayDateKey(nowMs)
+  const goal = Math.max(1, dailyGoal)
+  const runs = history
+    .filter((r) => r.dateKey === dateKey)
+    .sort((a, b) => b.evaluatedAt - a.evaluatedAt)
+
+  const bestScore = runs.length ? Math.max(...runs.map((r) => r.score)) : null
+  const avgScore = runs.length
+    ? Math.round(runs.reduce((a, r) => a + r.score, 0) / runs.length)
+    : null
+  const avgCleanRate = runs.length
+    ? Math.round((runs.reduce((a, r) => a + r.cleanNoteRate, 0) / runs.length) * 1000) / 1000
+    : null
+  const scoreDelta =
+    runs.length >= 2 ? runs[0].score - runs[runs.length - 1].score : null
+
+  return {
+    dateKey,
+    runs,
+    totalRuns: runs.length,
+    dailyGoal: goal,
+    goalDone: runs.length >= goal,
+    bestScore,
+    avgScore,
+    avgCleanRate,
+    totalBuzz: runs.reduce((a, r) => a + r.buzzCount, 0),
+    totalBleed: runs.reduce((a, r) => a + r.bleedCount, 0),
+    totalMuted: runs.reduce((a, r) => a + r.mutedCount, 0),
+    drillRunsCount: runs.filter(
+      (r) =>
+        r.drillLabel !== undefined ||
+        r.drillPassed !== undefined ||
+        r.drillGraduated !== undefined ||
+        r.drillProgress !== undefined ||
+        r.drillChecks !== undefined,
+    ).length,
+    drillPassedCount: runs.filter((r) => r.drillPassed === true).length,
+    drillGraduatedCount: runs.filter((r) => r.drillGraduated === true).length,
+    scoreDelta,
+  }
+}
+
 export function reportToRunRecord(
   report: EvalReport,
   config: {
@@ -136,6 +406,13 @@ export function reportToRunRecord(
     stringScope: StringScopeId
     customStrings?: number[]
     fullNeck?: boolean
+  },
+  drillMeta?: {
+    drillLabel?: string
+    drillPassed?: boolean
+    drillGraduated?: boolean
+    drillProgress?: string
+    drillChecks?: DrillCriterionCheck[]
   },
 ): SpiderRunRecord {
   const spiderMetrics = report.metrics.kind === 'spider' ? report.metrics : null
@@ -181,6 +458,13 @@ export function reportToRunRecord(
           penaltyMs: spiderMetrics.worstCrossing.penaltyMs,
         }
       : null,
+    ...(drillMeta?.drillLabel !== undefined ? { drillLabel: drillMeta.drillLabel } : {}),
+    ...(drillMeta?.drillPassed !== undefined ? { drillPassed: drillMeta.drillPassed } : {}),
+    ...(drillMeta?.drillGraduated !== undefined ? { drillGraduated: drillMeta.drillGraduated } : {}),
+    ...(drillMeta?.drillProgress !== undefined ? { drillProgress: drillMeta.drillProgress } : {}),
+    ...(drillMeta?.drillChecks !== undefined
+      ? { drillChecks: drillMeta.drillChecks.map((c) => ({ ...c })) }
+      : {}),
   }
 }
 
@@ -241,6 +525,15 @@ export function buildSpiderRecommendations(
         enableLoop: true,
         fullNeck: false,
       },
+      acceptance: makeAcceptance({
+        label: `消除打品/闷音：${labels}`,
+        category: 'buzz',
+        minScore: 82,
+        minCleanRate: 0.9,
+        maxBuzz: 0,
+        maxMuted: 0,
+        requiredPasses: 2,
+      }),
     })
   }
 
@@ -270,6 +563,14 @@ export function buildSpiderRecommendations(
         enableLoop: true,
         fullNeck: false,
       },
+      acceptance: makeAcceptance({
+        label: '加强护弦止音',
+        category: 'bleed',
+        minScore: 80,
+        minCleanRate: 0.9,
+        maxBleed: 0,
+        requiredPasses: 2,
+      }),
     })
   }
 
@@ -298,6 +599,14 @@ export function buildSpiderRecommendations(
         enableLoop: true,
         fullNeck: false,
       },
+      acceptance: makeAcceptance({
+        label: `打通换弦卡点：${m.worstCrossing.label}`,
+        category: 'crossing',
+        minScore: 80,
+        minCleanRate: 0.85,
+        maxCrossingPenaltyMs: 45,
+        requiredPasses: 2,
+      }),
     })
   }
 
@@ -330,6 +639,15 @@ export function buildSpiderRecommendations(
         enableLoop: false,
         fullNeck: false,
       },
+      acceptance: makeAcceptance({
+        label: `强化弱指：${weakestFingerObj.label}`,
+        category: 'finger',
+        minScore: 80,
+        minCleanRate: 0.85,
+        maxWeakFingerRelDb: -2.0,
+        targetFinger: weakestFingerObj.finger,
+        requiredPasses: 2,
+      }),
     })
   } else if (weakFingerBuzz && (weakFingerBuzz.buzzCount ?? 0) >= 2) {
     const drillPattern: SpiderPatternId =
@@ -358,6 +676,14 @@ export function buildSpiderRecommendations(
         enableLoop: false,
         fullNeck: false,
       },
+      acceptance: makeAcceptance({
+        label: `稳固 ${weakFingerBuzz.label} 按品`,
+        category: 'finger',
+        minScore: 82,
+        minCleanRate: 0.9,
+        maxBuzz: 0,
+        requiredPasses: 2,
+      }),
     })
   }
 
@@ -382,6 +708,15 @@ export function buildSpiderRecommendations(
         enableLoop: true,
         fullNeck: false,
       },
+      acceptance: makeAcceptance({
+        label: `薄弱琴弦区域：${pair.map((s) => `${6 - s}弦`).join('–')}`,
+        category: 'string',
+        minScore: 80,
+        minCleanRate: 0.88,
+        maxBuzz: 0,
+        maxMuted: 0,
+        requiredPasses: 2,
+      }),
     })
   }
 
@@ -402,6 +737,13 @@ export function buildSpiderRecommendations(
         enableLoop: false,
         fullNeck: isFullNeck,
       },
+      acceptance: makeAcceptance({
+        label: '降速稳拍与保留指连贯训练',
+        category: 'rhythm',
+        minScore: 80,
+        minCleanRate: 0.85,
+        requiredPasses: 2,
+      }),
     })
   }
 
@@ -422,6 +764,15 @@ export function buildSpiderRecommendations(
         enableLoop: false,
         fullNeck: isFullNeck,
       },
+      acceptance: makeAcceptance({
+        label: '提速/进阶指序验收',
+        category: 'rhythm',
+        minScore: 85,
+        minCleanRate: 0.9,
+        maxBuzz: 0,
+        maxBleed: 1,
+        requiredPasses: 1,
+      }),
     })
   }
 
@@ -499,6 +850,7 @@ export function summarizeCumulativeWeakZones(
       topWeakStrings: [],
       weakestFinger: null,
       recommendedDrill: null,
+      recommendedAcceptance: null,
       summaryText: '完成一次爬格子评估后，这里会自动汇总你的高频薄弱琴弦、杂音热点与弱指。',
     }
   }
@@ -619,6 +971,29 @@ export function summarizeCumulativeWeakZones(
     topWeakStrings,
     weakestFinger,
     recommendedDrill,
+    recommendedAcceptance:
+      topWeakStrings.length > 0
+        ? makeAcceptance({
+            label: `一键练高频薄弱区：${weakLabels}`,
+            category: 'string',
+            minScore: 80,
+            minCleanRate: 0.88,
+            maxBuzz: 0,
+            maxMuted: 0,
+            targetBpm: Math.max(40, recent[recent.length - 1].bpm + recommendedDrill.bpmDelta),
+            requiredPasses: 2,
+          })
+        : makeAcceptance({
+            label: weakestFinger ? `弱指强化：${weakestFinger}` : '指序巩固强化',
+            category: 'finger',
+            minScore: 80,
+            minCleanRate: 0.85,
+            ...(weakestFinger
+              ? { maxWeakFingerRelDb: -2.0, targetFinger: weakestFinger }
+              : {}),
+            targetBpm: Math.max(40, recent[recent.length - 1].bpm + recommendedDrill.bpmDelta),
+            requiredPasses: 2,
+          }),
     summaryText,
   }
 }

@@ -1,6 +1,7 @@
 import { BookOpen, CheckCircle2, ChevronDown, ChevronUp, Info, PanelRightClose } from 'lucide-react'
 import { useState } from 'react'
 
+import { HandGuideStrip } from '@/beginner/HandDiagrams'
 import type { SpiderPatternDef } from '@/beginner/lessons'
 
 interface SpiderGuidePanelProps {
@@ -74,6 +75,9 @@ export default function SpiderGuidePanel({
 
         {/* Scrollable Content */}
         <div className="flex-1 space-y-2.5 overflow-y-auto p-3 [scrollbar-width:thin]">
+          {/* Left/right hand diagrams (compact, stacked for the narrow sidebar) */}
+          <HandGuideStrip compact mode="pick" activeLeftFingers={[1, 2, 3, 4]} activeRightFingers={['i', 'm']} />
+
           {/* Context Tip */}
           <div className="flex items-start gap-1.5 rounded-lg border border-[rgb(var(--acc)/0.35)] bg-[rgb(var(--acc)/0.08)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text)]">
             <Info className="mt-0.5 size-3.5 shrink-0 text-[rgb(var(--acc))]" aria-hidden />
@@ -169,7 +173,7 @@ export default function SpiderGuidePanel({
                 </span>
                 <span>
                   <strong className="font-semibold text-[var(--text)]">薄弱区精修</strong>
-                  ：在「评估与薄弱区」看热力图标黄/标红的弦或指，一键循环单练。
+                  ：在「今日回顾与评估」看热力图标黄/标红的弦或指，一键循环单练。
                 </span>
               </li>
             </ol>
@@ -178,7 +182,7 @@ export default function SpiderGuidePanel({
               <span>每日 3 轮：5品热身 → 全品/弱指强化 → 薄弱弦单练；稳拍 ≥ 80分 且干净率 ≥ 85% 再提速。</span>
             </div>
             <p className="mt-2 text-[11px] leading-relaxed text-[var(--muted)]">
-              报告已自动保存：在「评估与薄弱区 → 最近练习记录」点「查看报告」，即可重开大图热力图回看。
+              专项强化有明确验收标准（默认连续 2 轮达标即过关：同时满足分数、干净率及打品/闷音等硬指标，详见报告卡片与练习台目标条）；关闭报告后可在「练习台 → 上次报告」或「今日回顾与评估」随时查看当天每轮记录。
             </p>
           </div>
 
