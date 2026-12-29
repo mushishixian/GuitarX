@@ -2,6 +2,10 @@ import { BookOpen, CheckCircle2, Info, PanelRightClose, Trophy } from 'lucide-re
 
 import { FretPositionMini, TabDirectionMini } from '@/beginner/HandDiagrams'
 import type { Lesson } from '@/beginner/lessons'
+import PostureReferenceCard, {
+  chordPostureId,
+  selectPosturesForLesson,
+} from '@/beginner/PostureReferenceCard'
 
 interface LessonGuidePanelProps {
   lesson: Lesson
@@ -13,6 +17,10 @@ interface LessonGuidePanelProps {
   isCompleted?: boolean
   /** 实际系统自动判定通关的硬标准（与代码逻辑严格一致）。 */
   systemPassRule?: string
+  /** 当前正在练的和弦名（如 'Em'），用于真人手型示范默认跟随显示。 */
+  activeChordName?: string | null
+  /** 本课涉及的全部和弦名（去重），用于列出分和弦实拍示范图。 */
+  chordNames?: string[]
 }
 
 export default function LessonGuidePanel({
@@ -22,8 +30,13 @@ export default function LessonGuidePanel({
   positionTag = null,
   isCompleted = false,
   systemPassRule,
+  activeChordName = null,
+  chordNames,
 }: LessonGuidePanelProps) {
   if (!expanded) return null
+
+  const postureItems = selectPosturesForLesson(lesson, activeChordName, chordNames)
+  const postureActiveId = chordPostureId(activeChordName)
 
   const showTabCheat =
     lesson.module === 0 || lesson.kind === 'single_note' || lesson.kind === 'arpeggio'
@@ -94,6 +107,15 @@ export default function LessonGuidePanel({
 
         {/* Spacious All-in-One Teaching Body (no hidden tabs!) */}
         <div className="flex-1 space-y-3 overflow-y-auto p-3.5 [scrollbar-width:thin]">
+          {/* Real-photo posture gallery: first thing a beginner sees, before following along */}
+          {postureItems.length > 0 && (
+            <PostureReferenceCard
+              items={postureItems}
+              activeId={postureActiveId}
+              heading="真人手型示范 · 先看清再跟弹"
+            />
+          )}
+
           {/* Section 1: Goal & Key Learning */}
           <section className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/55 p-3">
             <h3 className="text-xs font-bold text-[rgb(var(--acc))] sm:text-[13px]">

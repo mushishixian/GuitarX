@@ -2487,7 +2487,7 @@ export default function BeginnerPage({
             {/* Instrument Stage Body */}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {lesson.kind === 'chord_check' ? (
-                <div className="grid min-h-0 flex-1 grid-cols-1 items-center gap-5 overflow-y-auto p-4 sm:p-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(260px,340px)]">
+                <div className="mx-auto grid min-h-0 w-full max-w-[1240px] flex-1 grid-cols-1 items-center gap-6 overflow-y-auto px-5 py-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(320px,440px)]">
                   <div
                     className={`flex min-w-0 items-center justify-center ${
                       (lesson.chordNames?.length ?? 0) > 1 ? 'grid grid-cols-1 gap-4 sm:grid-cols-2' : ''
@@ -2571,11 +2571,11 @@ export default function BeginnerPage({
                 </div>
               ) : lesson.kind === 'chord_switch' && switchPairChords ? (
                 <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto p-4 sm:p-5">
-                  <div className="flex w-full max-w-[920px] flex-wrap items-center justify-center gap-4 sm:gap-6">
+                  <div className="flex w-full max-w-[1160px] flex-wrap items-center justify-center gap-4 sm:gap-6">
                     <ChordDiagram
                       chord={switchPairChords.a}
                       size="full"
-                      className="min-w-[260px] max-w-[400px] flex-1"
+                      className="min-w-[260px] max-w-[500px] flex-1"
                       showLegend
                       anchorStrings={switchPairChords.anchors}
                       highlighted={switchTargetIdx === 0}
@@ -2591,7 +2591,7 @@ export default function BeginnerPage({
                     <ChordDiagram
                       chord={switchPairChords.b}
                       size="full"
-                      className="min-w-[260px] max-w-[400px] flex-1"
+                      className="min-w-[260px] max-w-[500px] flex-1"
                       showLegend
                       anchorStrings={switchPairChords.anchors}
                       highlighted={switchTargetIdx === 1}
@@ -2696,7 +2696,7 @@ export default function BeginnerPage({
 
                   {/* Live Animated Left & Right Hands Directly Below Fretboard */}
                   <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/18 px-3 py-1.5">
-                    <div className="mx-auto max-w-[780px]">
+                    <div className="mx-auto w-full max-w-[1240px]">
                       <HandGuideStrip compact {...liveHandsProps} />
                     </div>
                   </div>
@@ -2779,9 +2779,9 @@ export default function BeginnerPage({
               {(lesson.kind === 'chord_check' ||
                 lesson.kind === 'chord_switch' ||
                 lesson.kind === 'strum') && (
-                <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/18 px-3 py-2">
-                  <div className="mx-auto max-w-[780px]">
-                    <HandGuideStrip compact {...liveHandsProps} />
+                <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/18 px-4 py-2.5">
+                  <div className="mx-auto w-full max-w-[1240px]">
+                    <HandGuideStrip {...liveHandsProps} />
                   </div>
                 </div>
               )}
@@ -2799,6 +2799,19 @@ export default function BeginnerPage({
           positionTag={liveHandCue.positionTag}
           isCompleted={isLessonCompleted}
           systemPassRule={systemPassRule}
+          activeChordName={activeChordObj?.name ?? currentNote?.chordName ?? null}
+          chordNames={[
+            ...new Set(
+              [
+                ...(lesson.chordNames ?? []),
+                ...(lesson.switchPair ?? []),
+                ...(lesson.progression ?? []),
+                ...(activeChordObj ? [activeChordObj.name] : []),
+                ...fullNotes.map((n) => n.chordName),
+                ...fullStrumEvents.map((e) => e.chordName),
+              ].filter((name): name is string => typeof name === 'string' && name.length > 0),
+            ),
+          ]}
         />
       </main>
 

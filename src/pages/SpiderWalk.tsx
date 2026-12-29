@@ -2711,7 +2711,7 @@ export default function SpiderWalkPage({
 
                 {/* Live Animated Left & Right Hands Directly Below Fretboard */}
                 <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/18 px-3 py-1.5">
-                  <div className="mx-auto max-w-[780px]">
+                  <div className="mx-auto w-full max-w-[1240px]">
                     {(() => {
                       const stepIdx = demoIdxs[0] ?? cursorIdx
                       if (isFreeActive) {

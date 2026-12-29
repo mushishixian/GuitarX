@@ -48,9 +48,9 @@ export default function ChordDiagram({
       : resolvedSize === 'md'
         ? 'w-64'
         : resolvedSize === 'lg'
-          ? 'w-80'
+          ? 'w-full max-w-[400px]'
           : resolvedSize === 'xl'
-            ? 'w-full max-w-[540px]'
+            ? 'w-full max-w-[660px]'
             : 'w-full'
   const isLarge = resolvedSize === 'lg' || resolvedSize === 'xl' || resolvedSize === 'full'
 
@@ -326,7 +326,9 @@ export default function ChordDiagram({
       </svg>
 
       {showLegend && (
-        <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
+        <div
+          className={`mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 ${isLarge ? 'text-sm' : 'text-xs'} text-[var(--muted)]`}
+        >
           {FINGER_LEGEND.map((f) => (
             <span key={f.id} className="inline-flex items-center gap-1">
               <span

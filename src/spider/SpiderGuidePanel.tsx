@@ -3,6 +3,15 @@ import { useState } from 'react'
 
 import { FretPositionMini } from '@/beginner/HandDiagrams'
 import type { SpiderPatternDef } from '@/beginner/lessons'
+import PostureReferenceCard, {
+  getPostureItem,
+  type PostureItem,
+} from '@/beginner/PostureReferenceCard'
+
+const SPIDER_POSTURE_ITEMS: PostureItem[] = [
+  getPostureItem('left-spider'),
+  getPostureItem('right-strum-pick'),
+].filter((item): item is PostureItem => item !== undefined)
 
 interface SpiderGuidePanelProps {
   patternDef: SpiderPatternDef
@@ -80,6 +89,14 @@ export default function SpiderGuidePanel({
             <Info className="mt-0.5 size-4 shrink-0 text-[rgb(var(--acc))]" aria-hidden />
             <span>{tipText}</span>
           </div>
+
+          {/* Real-photo posture gallery: left-hand spider fingers + right-hand pick grip */}
+          {SPIDER_POSTURE_ITEMS.length > 0 && (
+            <PostureReferenceCard
+              items={SPIDER_POSTURE_ITEMS}
+              heading="真人手型示范 · 先看清再跟弹"
+            />
+          )}
 
           {/* Side-view Fret Position Comparison */}
           <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/45 p-3">
