@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cable, Play, RefreshCw, Square } from 'lucide-react'
+import {
+  AudioLines,
+  AudioWaveform,
+  Cable,
+  Mic,
+  Play,
+  RefreshCw,
+  SlidersHorizontal,
+  Square,
+  Volume2,
+} from 'lucide-react'
 
 import {
   listAudioInputs,
@@ -27,6 +37,15 @@ const OPEN_STRINGS = [
   { midi: 55, label: '3弦 G3' },
   { midi: 59, label: '2弦 B3' },
   { midi: 64, label: '1弦 E4' },
+] as const
+
+const HARDWARE_CHECKLIST = [
+  'Windows「设置 → 声音 → 输入」已选外置声卡，拨弦时系统电平条在动。',
+  '吉他接声卡 Hi-Z / INST 输入（电吉他开 INST），48V 幻象电源关闭。',
+  '增益调到峰值约 −12 dB：电平以绿为主、偶尔到黄，不要出现 CLIP。',
+  '若波形不动：多半是接错声道（吉他只在单声道）或选错设备，点「刷新设备」换一个再试。',
+  '关闭占用声卡的 DAW / 会议软件，避免设备被独占。',
+  '如采集不到声音，请确认 Windows 麦克风隐私权限已开启并允许本应用访问。',
 ] as const
 
 const SILENCE_RMS = 0.005
@@ -63,12 +82,35 @@ function PitchGauge({ pitch }: { pitch: PitchResult | null }) {
   const cy = 96
   const cents = pitch ? Math.max(-50, Math.min(50, pitch.cents)) : 0
   const inTune = pitch !== null && Math.abs(pitch.cents) <= 6
+  const needleColor = inTune ? '#34d399' : 'var(--gauge-needle)'
   const point = (value: number, r: number) => {
     const a = (((value * 1.5 - 90) * Math.PI) / 180) as number
     return [cx + r * Math.cos(a), cy + r * Math.sin(a)] as const
   }
+  const arcPath = (from: number, to: number, r: number) => {
+    const [x1, y1] = point(from, r)
+    const [x2, y2] = point(to, r)
+    return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 0 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`
+  }
   return (
     <svg viewBox="0 0 200 112" className="mx-auto h-28 w-full max-w-xs" aria-hidden>
+      <circle cx={cx} cy={cy} r={54} fill="var(--gauge-bg)" stroke="var(--gauge-border)" />
+      <path
+        d={arcPath(-50, 50, 70)}
+        fill="none"
+        stroke="var(--gauge-border)"
+        strokeWidth="4"
+        strokeLinecap="round"
+        opacity="0.7"
+      />
+      <path
+        d={arcPath(-6, 6, 70)}
+        fill="none"
+        stroke="#34d399"
+        strokeWidth="5"
+        strokeLinecap="round"
+        opacity={pitch ? 0.95 : 0.35}
+      />
       {Array.from({ length: 11 }, (_, i) => -50 + i * 10).map((v) => {
         const [x1, y1] = point(v, 66)
         const [x2, y2] = point(v, 76)
@@ -84,20 +126,29 @@ function PitchGauge({ pitch }: { pitch: PitchResult | null }) {
           />
         )
       })}
-      <circle cx={cx} cy={cy} r={54} fill="var(--gauge-bg)" stroke="var(--gauge-border)" />
+      <text x={point(-50, 86)[0]} y={point(-50, 86)[1] + 3} textAnchor="middle" fontSize="8" fill="var(--gauge-label)">
+        -50
+      </text>
+      <text x={cx} y={point(0, 86)[1] + 3} textAnchor="middle" fontSize="8" fontWeight="700" fill="#34d399">
+        0
+      </text>
+      <text x={point(50, 86)[0]} y={point(50, 86)[1] + 3} textAnchor="middle" fontSize="8" fill="var(--gauge-label)">
+        +50
+      </text>
       <g
         transform={`rotate(${cents * 1.5} ${cx} ${cy})`}
-        style={{ transition: 'transform 90ms linear' }}
+        style={{
+          transition: 'transform 90ms linear',
+          filter: inTune ? 'drop-shadow(0 0 4px rgba(52,211,153,0.55))' : undefined,
+        }}
       >
-        <line
-          x1={cx}
-          y1={cy}
-          x2={cx}
-          y2={cy - 62}
-          stroke={inTune ? '#34d399' : 'var(--gauge-needle)'}
-          strokeWidth="2.5"
+        <polygon
+          points={`${cx - 3.2},${cy - 6} ${cx + 3.2},${cy - 6} ${cx},${cy - 62}`}
+          fill={needleColor}
         />
+        <line x1={cx} y1={cy + 10} x2={cx} y2={cy - 6} stroke={needleColor} strokeWidth="2.5" />
       </g>
+      <circle cx={cx} cy={cy} r="7" fill={needleColor} opacity="0.18" />
       <circle cx={cx} cy={cy} r="4" fill="var(--gauge-label)" />
     </svg>
   )
@@ -295,7 +346,13 @@ export default function AudioDebugPage() {
       const pct = Math.max(0, Math.min(100, ((db + 50) / 50) * 100))
       if (meterBarRef.current) {
         meterBarRef.current.style.width = `${pct.toFixed(1)}%`
-        meterBarRef.current.style.background = peak > 0.99 ? '#ef4444' : '#10b981'
+        meterBarRef.current.style.background =
+          peak > 0.99
+            ? '#ef4444'
+            : 'linear-gradient(90deg, #10b981 0%, #34d399 55%, #facc15 78%, #f97316 92%, #ef4444 100%)'
+        const trackW = meterBarRef.current.parentElement?.clientWidth ?? 0
+        meterBarRef.current.style.backgroundSize = trackW > 0 ? `${trackW}px 100%` : '100% 100%'
+        meterBarRef.current.style.backgroundRepeat = 'no-repeat'
       }
       if (meterTextRef.current && now - lastLevelAt >= 100) {
         meterTextRef.current.textContent = `${db <= -60 ? '-∞' : db.toFixed(1)} dB`
@@ -313,25 +370,70 @@ export default function AudioDebugPage() {
       if (canvas && canvas.width > 0) {
         const ctx = canvas.getContext('2d')
         if (ctx) {
+          const dpr = window.devicePixelRatio || 1
           ctx.clearRect(0, 0, canvas.width, canvas.height)
-          ctx.strokeStyle = 'rgba(148,163,184,0.35)'
+          const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height)
+          bgGrad.addColorStop(0, 'rgba(52,211,153,0.08)')
+          bgGrad.addColorStop(0.5, 'rgba(52,211,153,0.02)')
+          bgGrad.addColorStop(1, 'rgba(56,189,248,0.07)')
+          ctx.fillStyle = bgGrad
+          ctx.fillRect(0, 0, canvas.width, canvas.height)
+          // 示波器坐标网格：竖线 12 格、横线 6 格，中心线稍亮。
           ctx.lineWidth = 1
-          ctx.beginPath()
-          ctx.moveTo(0, canvas.height / 2)
-          ctx.lineTo(canvas.width, canvas.height / 2)
-          ctx.stroke()
-          ctx.strokeStyle = '#34d399'
-          ctx.lineWidth = Math.max(1, window.devicePixelRatio || 1)
-          ctx.beginPath()
+          for (let i = 1; i < 12; i++) {
+            ctx.strokeStyle = 'rgba(148,163,184,0.12)'
+            ctx.beginPath()
+            ctx.moveTo((canvas.width / 12) * i, 0)
+            ctx.lineTo((canvas.width / 12) * i, canvas.height)
+            ctx.stroke()
+          }
+          for (let i = 1; i < 6; i++) {
+            ctx.strokeStyle =
+              i === 3 ? 'rgba(148,163,184,0.35)' : 'rgba(148,163,184,0.12)'
+            ctx.beginPath()
+            ctx.moveTo(0, (canvas.height / 6) * i)
+            ctx.lineTo(canvas.width, (canvas.height / 6) * i)
+            ctx.stroke()
+          }
           const startIdx = (pos - WAVE_DISPLAY + RING_SIZE * 2) % RING_SIZE
+          const midY = canvas.height / 2
+          const pointsY: number[] = []
           for (let x = 0; x < canvas.width; x++) {
             const idx = Math.floor((x / canvas.width) * WAVE_DISPLAY)
             const v = ring[(startIdx + idx) % RING_SIZE] ?? 0
-            const y = canvas.height / 2 - v * (canvas.height / 2) * 0.95
+            pointsY.push(midY - v * midY * 0.95)
+          }
+          // 波形下方半透明渐变填充。
+          const fillGrad = ctx.createLinearGradient(0, 0, 0, canvas.height)
+          fillGrad.addColorStop(0, 'rgba(52,211,153,0.32)')
+          fillGrad.addColorStop(0.5, 'rgba(52,211,153,0.10)')
+          fillGrad.addColorStop(1, 'rgba(56,189,248,0.04)')
+          ctx.fillStyle = fillGrad
+          ctx.beginPath()
+          pointsY.forEach((y, x) => {
             if (x === 0) ctx.moveTo(x, y)
             else ctx.lineTo(x, y)
-          }
+          })
+          ctx.lineTo(canvas.width - 1, canvas.height)
+          ctx.lineTo(0, canvas.height)
+          ctx.closePath()
+          ctx.fill()
+          // 发光渐变波形线。
+          const lineGrad = ctx.createLinearGradient(0, 0, canvas.width, 0)
+          lineGrad.addColorStop(0, '#34d399')
+          lineGrad.addColorStop(0.55, '#2dd4bf')
+          lineGrad.addColorStop(1, '#38bdf8')
+          ctx.strokeStyle = lineGrad
+          ctx.lineWidth = Math.max(1.25, dpr * 1.25)
+          ctx.shadowColor = 'rgba(52,211,153,0.55)'
+          ctx.shadowBlur = 8 * dpr
+          ctx.beginPath()
+          pointsY.forEach((y, x) => {
+            if (x === 0) ctx.moveTo(x, y)
+            else ctx.lineTo(x, y)
+          })
           ctx.stroke()
+          ctx.shadowBlur = 0
         }
       }
 
@@ -343,9 +445,22 @@ export default function AudioDebugPage() {
         if (ctx) {
           analyser.getFloatFrequencyData(freqData)
           ctx.clearRect(0, 0, spec.width, spec.height)
+          ctx.strokeStyle = 'rgba(148,163,184,0.15)'
+          ctx.lineWidth = 1
+          for (let i = 1; i < 4; i++) {
+            ctx.beginPath()
+            ctx.moveTo(0, (spec.height / 4) * i)
+            ctx.lineTo(spec.width, (spec.height / 4) * i)
+            ctx.stroke()
+          }
           const bars = 48
           const w = spec.width / bars
-          ctx.fillStyle = getComputedStyle(spec).getPropertyValue('--acc-hex').trim() || '#8b5cf6'
+          const specGrad = ctx.createLinearGradient(0, 0, spec.width, 0)
+          specGrad.addColorStop(0, '#10b981')
+          specGrad.addColorStop(0.42, '#0ea5e9')
+          specGrad.addColorStop(0.72, '#8b5cf6')
+          specGrad.addColorStop(1, '#f59e0b')
+          ctx.fillStyle = specGrad
           for (let b = 0; b < bars; b++) {
             const lo = Math.floor(Math.pow(b + 1, 1.6) * 2)
             const hi = Math.max(lo + 1, Math.floor(Math.pow(b + 2, 1.6) * 2))
@@ -389,24 +504,61 @@ export default function AudioDebugPage() {
         ? defaultDeviceLabel || '默认麦克风'
         : '音频输入'
     : ''
+  const currentDeviceShort = running && inputDeviceLabel ? inputDeviceLabel : selectedDeviceLabel
+  const centsState = !pitch
+    ? null
+    : Math.abs(pitch.cents) <= 6
+      ? {
+          label: '按准',
+          className: 'text-emerald-600 dark:text-emerald-300',
+        }
+      : pitch.cents < 0
+        ? { label: '偏低', className: 'text-rose-500 dark:text-rose-300' }
+        : { label: '偏高', className: 'text-amber-600 dark:text-amber-300' }
 
   return (
     <>
-      <header className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-3  lg:px-6">
-        <p className="text-sm">
-          <span className="text-[var(--faint)]">工作台 / </span>
-          <span className="font-medium text-[var(--text)] dark:text-white">声卡调试</span>
-        </p>
-        <span className="ml-auto flex items-center gap-2">
+      <header className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-3 lg:px-6">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
+          <AudioWaveform className="size-5" aria-hidden />
+        </span>
+        <div className="min-w-0">
+          <h1 className="text-base font-semibold text-[var(--text)] dark:text-white">
+            声卡信号调试与校准
+          </h1>
+          <p className="text-xs text-[var(--faint)]">
+            实时监测波形、频谱、电平与拾音器自校准
+          </p>
+        </div>
+        <span className="ml-auto flex flex-wrap items-center gap-2">
+          {currentDeviceShort && (
+            <span
+              className="hidden max-w-44 items-center gap-1.5 truncate rounded-full border border-[var(--border)] bg-[var(--sunken)] px-2.5 py-1.5 text-xs text-[var(--muted)] sm:inline-flex"
+              title={currentDeviceShort}
+            >
+              <Mic className="size-3.5 shrink-0" aria-hidden />
+              <span className="truncate">{currentDeviceShort}</span>
+            </span>
+          )}
           <span
-            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm ${
+            className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm font-medium ${
               running
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
-                : 'border-[var(--border)] bg-[var(--panel)] text-[var(--faint)]   '
+                : 'border-[var(--border)] bg-[var(--panel)] text-[var(--faint)]'
             }`}
           >
+            <span className="relative flex size-2" aria-hidden>
+              {running && (
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+              )}
+              <span
+                className={`relative inline-flex size-2 rounded-full ${
+                  running ? 'bg-emerald-500' : 'border border-zinc-400 bg-transparent'
+                }`}
+              />
+            </span>
             <Cable className="size-4" aria-hidden />
-            {running ? '采集中' : '未启动'}
+            {running ? '实时采集中' : '待机'}
           </span>
         </span>
       </header>
@@ -414,7 +566,15 @@ export default function AudioDebugPage() {
       <main className="grid min-h-0 flex-1 gap-3 overflow-y-auto p-4 lg:p-5 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="flex min-h-0 flex-col gap-3">
           <section className={panel}>
-            <h2 className="font-semibold">设备与采集</h2>
+            <div className="flex items-center gap-2.5">
+              <span className="flex size-8 items-center justify-center rounded-lg bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
+                <Mic className="size-4" aria-hidden />
+              </span>
+              <div>
+                <h2 className="font-semibold">设备与采集</h2>
+                <p className="text-xs text-[var(--faint)]">选择输入设备并固定默认麦克风</p>
+              </div>
+            </div>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <AppSelect
                 value={selectedId}
@@ -520,13 +680,22 @@ export default function AudioDebugPage() {
               )}
             </div>
             {defaultDeviceId && (
-              <p className="mt-2 text-xs text-[var(--faint)]">
-                固定默认麦克风：{defaultDeviceLabel || '默认麦克风'}
-                {defaultDeviceMissing ? '（未连接，启动时将直接报错）' : ''}
-                {selectedId && selectedId !== defaultDeviceId
-                  ? ' · 当前临时使用其他设备，不会覆盖默认'
-                  : ''}
-                。找不到时不会静默回退到系统默认。
+              <p
+                className={`mt-3 flex flex-wrap items-center gap-1.5 rounded-lg border px-3 py-2 text-xs ${
+                  defaultDeviceMissing
+                    ? 'border-red-500/30 bg-red-500/5 text-red-600 dark:text-red-300'
+                    : 'border-emerald-500/25 bg-emerald-500/5 text-[var(--muted)]'
+                }`}
+              >
+                <Mic className="size-3.5 shrink-0" aria-hidden />
+                <span>
+                  固定默认麦克风：{defaultDeviceLabel || '默认麦克风'}
+                  {defaultDeviceMissing ? '（未连接，启动时将直接报错）' : ''}
+                  {selectedId && selectedId !== defaultDeviceId
+                    ? ' · 当前临时使用其他设备，不会覆盖默认'
+                    : ''}
+                  。找不到时不会静默回退到系统默认。
+                </span>
               </p>
             )}
             {trackInfo && running && (
@@ -538,8 +707,9 @@ export default function AudioDebugPage() {
               </p>
             )}
             <label className="mt-3 flex items-center gap-3 text-sm">
-              <span className="shrink-0 text-[var(--muted)]">
-                灵敏度（降低清晰度门槛） {sensitivity}%
+              <span className="flex shrink-0 items-center gap-1.5 text-[var(--muted)]">
+                <SlidersHorizontal className="size-4" aria-hidden />
+                灵敏度（降低清晰度门槛）
               </span>
               <input
                 type="range"
@@ -548,50 +718,160 @@ export default function AudioDebugPage() {
                 value={sensitivity}
                 onChange={(e) => setSensitivity(Number(e.target.value))}
                 aria-label="灵敏度"
-                className="w-full accent-[rgb(var(--acc))]"
+                className="w-full flex-1 accent-[rgb(var(--acc))]"
               />
+              <span className="shrink-0 rounded-full bg-[rgb(var(--acc)/0.12)] px-2.5 py-0.5 text-xs font-semibold tabular-nums text-[rgb(var(--acc))]">
+                {sensitivity}%
+              </span>
             </label>
           </section>
 
           <section className={`${panel} flex min-h-0 flex-1 flex-col`}>
             <div className="flex items-center gap-3">
+              <span className="flex size-8 items-center justify-center rounded-lg bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
+                <AudioLines className="size-4" aria-hidden />
+              </span>
               <h2 className="font-semibold">实时波形与频谱</h2>
-              <span ref={meterTextRef} className="ml-auto text-sm font-medium text-[var(--muted)]" />
+              <span ref={meterTextRef} className="ml-auto text-sm font-medium tabular-nums text-[var(--muted)]" />
               {clipped && (
-                <span className="rounded-md bg-red-500/15 px-2 py-0.5 text-xs font-semibold text-red-500">
+                <span className="animate-pulse rounded-md bg-red-600 px-2.5 py-1 text-xs font-bold tracking-wide text-white shadow-sm ring-1 ring-red-400/60">
                   CLIP 爆音
                 </span>
               )}
             </div>
-            <canvas ref={canvasRef} className="mt-3 h-44 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)]  dark:bg-[var(--bg)]" aria-label="实时输入波形" />
-            <canvas ref={specRef} className="mt-2 h-20 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)]  dark:bg-[var(--bg)]" aria-label="实时频谱" />
-            <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-[var(--track)] ">
-              <div ref={meterBarRef} className="h-full rounded-full bg-emerald-500" style={{ width: '0%' }} />
+            <canvas ref={canvasRef} className="mt-3 h-44 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] shadow-inner dark:bg-[var(--bg)]" aria-label="实时输入波形" />
+            <canvas ref={specRef} className="mt-2 h-20 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] shadow-inner dark:bg-[var(--bg)]" aria-label="实时频谱" />
+            <div className="mt-3 flex items-center gap-2">
+              <Volume2 className="size-4 shrink-0 text-[var(--faint)]" aria-hidden />
+              <div className="h-2.5 w-full flex-1 overflow-hidden rounded-full bg-[var(--track)]">
+                <div ref={meterBarRef} className="h-full rounded-full bg-emerald-500" style={{ width: '0%' }} />
+              </div>
             </div>
-            <p className="mt-2 text-sm text-[var(--muted)]">
-              {level
-                ? `RMS ${level.rms.toFixed(4)} · 峰值 ${level.peak.toFixed(3)} · ${Number.isFinite(level.dbfs) ? level.dbfs.toFixed(1) : '-∞'} dBFS${running ? '' : ' · 等待启动'}`
-                : '尚未采集：点「开始采集」后拨弦，这里应能看到波形和电平。'}
-            </p>
+            <div className="relative ml-6 h-4 text-[10px] tabular-nums text-[var(--faint)]" aria-hidden>
+              {[
+                { label: '-60', left: 0 },
+                { label: '-36', left: 28 },
+                { label: '-24', left: 52 },
+                { label: '-12 推荐', left: 76 },
+                { label: '-6', left: 88 },
+                { label: '0 dB', left: 100 },
+              ].map((m) => (
+                <span
+                  key={m.label}
+                  className={`absolute ${
+                    m.left === 0
+                      ? 'left-0'
+                      : m.left === 100
+                        ? 'right-0'
+                        : '-translate-x-1/2'
+                  } ${m.label.includes('推荐') ? 'font-semibold text-emerald-600 dark:text-emerald-300' : ''}`}
+                  style={m.left > 0 && m.left < 100 ? { left: `${m.left}%` } : undefined}
+                >
+                  {m.label}
+                </span>
+              ))}
+            </div>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              <div className="rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
+                <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">RMS</p>
+                <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[var(--text)] dark:text-white">
+                  {level ? level.rms.toFixed(4) : '—'}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
+                <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">峰值 Peak</p>
+                <p
+                  className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
+                    clipped ? 'text-red-500' : 'text-[var(--text)] dark:text-white'
+                  }`}
+                >
+                  {level ? level.peak.toFixed(3) : '—'}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
+                <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">dBFS</p>
+                <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[var(--text)] dark:text-white">
+                  {level
+                    ? Number.isFinite(level.dbfs)
+                      ? `${level.dbfs.toFixed(1)} dBFS`
+                      : '-∞ dBFS'
+                    : '—'}
+                </p>
+              </div>
+            </div>
+            {!level && (
+              <p className="mt-2 text-sm text-[var(--muted)]">
+                尚未采集：点「开始采集」后拨弦，这里应能看到波形和电平。
+                {running ? '' : ' · 等待启动'}
+              </p>
+            )}
           </section>
         </div>
 
         <div className="flex min-h-0 flex-col gap-3">
           <section className={panel}>
-            <h2 className="font-semibold">音高读数</h2>
+            <div className="flex items-center gap-2.5">
+              <span className="flex size-8 items-center justify-center rounded-lg bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
+                <Volume2 className="size-4" aria-hidden />
+              </span>
+              <h2 className="font-semibold">音高读数仪</h2>
+              {pitch && centsState?.label === '按准' && (
+                <span className="ml-auto rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-600 ring-1 ring-emerald-500/30 dark:text-emerald-300">
+                  按准
+                </span>
+              )}
+            </div>
             <PitchGauge pitch={pitch} />
-            <p className="mt-1 text-center text-5xl font-bold text-[var(--text)] dark:text-white">
+            <p
+              className={`mt-1 text-center text-5xl font-bold ${
+                pitch && centsState?.label === '按准'
+                  ? 'text-emerald-500'
+                  : 'text-[var(--text)] dark:text-white'
+              }`}
+            >
               {pitch ? pitch.note : '--'}
             </p>
-            <p className="mt-2 text-center text-sm text-[var(--muted)]">
-              {pitch
-                ? `${pitch.frequency.toFixed(2)} Hz · ${pitch.cents > 0 ? '+' : ''}${pitch.cents} 音分 · clarity ${pitch.clarity.toFixed(2)}`
-                : '等待拨弦…（电平太低时先调声卡增益）'}
-            </p>
-            <p className="mt-1 text-center text-sm">
-              <span className="text-[var(--faint)]">最接近的空弦：</span>
-              <span className="text-emerald-600 dark:text-emerald-300">{nearestString}</span>
-            </p>
+            {pitch && centsState ? (
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
+                  <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">频率</p>
+                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[var(--text)] dark:text-white">
+                    {pitch.frequency.toFixed(2)} Hz
+                  </p>
+                </div>
+                <div className="rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
+                  <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">音分偏差</p>
+                  <p className={`mt-0.5 text-sm font-semibold tabular-nums ${centsState.className}`}>
+                    {pitch.cents > 0 ? '+' : ''}
+                    {pitch.cents} 音分 · {centsState.label}
+                  </p>
+                </div>
+                <div className="col-span-2 rounded-lg bg-[var(--sunken)] px-3 py-2">
+                  <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">
+                    <span>清晰度 clarity</span>
+                    <span className="font-mono text-xs tabular-nums text-[var(--muted)]">
+                      {pitch.clarity.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--track)]">
+                    <div
+                      className="h-full rounded-full bg-[rgb(var(--acc))]"
+                      style={{ width: `${Math.round(pitch.clarity * 100)}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="col-span-2 rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
+                  <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">最接近空弦</p>
+                  <p className="mt-0.5 text-sm font-semibold text-emerald-600 dark:text-emerald-300">
+                    {nearestString}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-2 text-center text-sm text-[var(--muted)]">
+                等待拨弦…（电平太低时先调声卡增益）
+              </p>
+            )}
           </section>
 
           <PickupCalibrationWizard
@@ -606,14 +886,19 @@ export default function AudioDebugPage() {
 
           <section className={panel}>
             <h2 className="font-semibold">硬件检查清单</h2>
-            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-[var(--muted)]">
-              <li>Windows「设置 → 声音 → 输入」已选外置声卡，拨弦时系统电平条在动。</li>
-              <li>吉他接声卡 Hi-Z / INST 输入（电吉他开 INST），48V 幻象电源关闭。</li>
-              <li>增益调到峰值约 −12 dB：电平以绿为主、偶尔到黄，不要出现 CLIP。</li>
-              <li>若波形不动：多半是接错声道（吉他只在单声道）或选错设备，点「刷新设备」换一个再试。</li>
-              <li>关闭占用声卡的 DAW / 会议软件，避免设备被独占。</li>
-              <li>调试用浏览器（Chrome/Edge）打开 http://localhost:1420，不要用 Tauri 窗口测首版。</li>
-            </ul>
+            <ol className="mt-3 space-y-2">
+              {HARDWARE_CHECKLIST.map((item, i) => (
+                <li
+                  key={item}
+                  className="flex items-start gap-2.5 rounded-lg bg-[var(--sunken)]/60 px-3 py-2 text-sm text-[var(--muted)]"
+                >
+                  <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-[rgb(var(--acc)/0.15)] text-[11px] font-bold tabular-nums text-[rgb(var(--acc))]">
+                    {i + 1}
+                  </span>
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ol>
           </section>
         </div>
       </main>

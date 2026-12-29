@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
+  Activity,
+  AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Database,
   Download,
@@ -8,11 +11,12 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
+  MapPin,
+  MessagesSquare,
   Mic,
   RefreshCw,
   Sparkles,
   Trash2,
-  AlertCircle,
 } from 'lucide-react'
 
 import { listAudioInputs, type AudioInputDevice } from '@/audio/input'
@@ -44,7 +48,10 @@ const cardClass =
   'rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-5 shadow-sm'
 
 const inputClass =
-  'w-full rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-3.5 py-2.5 text-sm text-[var(--text)] placeholder:text-[var(--faint)] focus:border-[rgb(var(--acc))] focus:outline-none'
+  'w-full rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-3.5 py-2.5 text-sm text-[var(--text)] placeholder:text-[var(--faint)] transition-shadow focus:border-[rgb(var(--acc)/0.75)] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--acc)/0.16)]'
+
+const iconBadgeClass =
+  'flex size-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--acc)/0.12)] text-[rgb(var(--acc))]'
 
 export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
   const [settings, setSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS)
@@ -254,6 +261,19 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
     : defaultMicMissing
       ? '未检测到（使用时将直接报错）'
       : '已连接'
+  const aiConfigured = settings.apiKey.trim().length > 0
+  const micSummaryStatus = !defaultMicId
+    ? '未设置'
+    : defaultMicMissing
+      ? '未连接'
+      : '已连接'
+  const dbBackendLabel = !dbInfo
+    ? '检测中…'
+    : dbInfo.backend === 'rust-sqlite'
+      ? 'Rust SQLite'
+      : dbInfo.backend === 'sqlite'
+        ? '本地 SQLite'
+        : '浏览器 IndexedDB'
 
   return (
     <main className="flex-1 overflow-y-auto bg-[var(--bg)] p-4 lg:p-8">
@@ -280,6 +300,66 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
           )}
         </div>
 
+        <div className="grid gap-2.5 sm:grid-cols-3" aria-label="系统健康概览">
+          <div className="flex items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--panel)] px-4 py-3 shadow-sm">
+            <span className={iconBadgeClass}>
+              <KeyRound className="size-4" aria-hidden />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-[var(--faint)]">AI 助教</div>
+              <div className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold text-[var(--text)]">
+                <span
+                  className={`size-1.5 shrink-0 rounded-full ${
+                    aiConfigured ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`}
+                  aria-hidden
+                />
+                <span className="truncate">{aiConfigured ? '已填 Key' : '待配置'}</span>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--panel)] px-4 py-3 shadow-sm">
+            <span className={iconBadgeClass}>
+              <Mic className="size-4" aria-hidden />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-[var(--faint)]">默认麦克风</div>
+              <div className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold text-[var(--text)]">
+                <span
+                  className={`size-1.5 shrink-0 rounded-full ${
+                    !defaultMicId
+                      ? 'bg-[var(--ghost)]'
+                      : defaultMicMissing
+                        ? 'bg-rose-500'
+                        : 'bg-emerald-500'
+                  }`}
+                  aria-hidden
+                />
+                <span className="truncate">{micSummaryStatus}</span>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--panel)] px-4 py-3 shadow-sm">
+            <span className={iconBadgeClass}>
+              <Database className="size-4" aria-hidden />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-[var(--faint)]">本地数据库引擎</div>
+              <div className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold text-[var(--text)]">
+                <span
+                  className={`size-1.5 shrink-0 rounded-full ${
+                    dbInfo ? 'bg-emerald-500' : 'animate-pulse bg-amber-500'
+                  }`}
+                  aria-hidden
+                />
+                <span className="truncate tabular-nums">
+                  {dbInfo ? `${dbBackendLabel} · ${dbInfo.qaCount} 条` : dbBackendLabel}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
         {statusBanner && (
           <div
             className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm ${
@@ -299,13 +379,20 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
 
         {/* AI Provider & Key Configuration */}
         <section className={cardClass}>
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-base font-bold">
-              <KeyRound className="size-4 text-[rgb(var(--acc))]" aria-hidden />
-              AI 接口配置
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className={iconBadgeClass}>
+                <KeyRound className="size-4" aria-hidden />
+              </span>
+              <div>
+                <h2 className="text-base font-bold leading-tight">AI 接口配置</h2>
+                <p className="mt-0.5 text-xs text-[var(--faint)]">
+                  选择服务商并填写密钥，保存后即可在入门页随时提问
+                </p>
+              </div>
+            </div>
             {settings.updatedAt > 0 && (
-              <span className="text-[11px] text-[var(--faint)]">
+              <span className="text-[11px] tabular-nums text-[var(--faint)]">
                 上次保存：{new Date(settings.updatedAt).toLocaleString()}
               </span>
             )}
@@ -323,13 +410,22 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
                     key={preset.id}
                     type="button"
                     disabled={loading}
+                    aria-pressed={active}
                     onClick={() => handleSelectProvider(preset.id)}
-                    className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                    className={`relative rounded-xl border px-3 py-2.5 pr-7 text-left transition-all duration-150 ${
                       active
-                        ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.12)] text-[rgb(var(--acc))]'
-                        : 'border-[var(--border)] bg-[var(--sunken)]/60 text-[var(--text)] hover:border-[var(--border2)] hover:bg-[var(--sunken)]'
+                        ? 'border-[rgb(var(--acc)/0.55)] bg-[rgb(var(--acc)/0.08)] text-[rgb(var(--acc))] ring-2 ring-[rgb(var(--acc)/0.16)]'
+                        : 'border-[var(--border)] bg-[var(--sunken)]/60 text-[var(--text)] hover:-translate-y-px hover:border-[rgb(var(--acc)/0.35)] hover:bg-[var(--sunken)]'
                     }`}
                   >
+                    {active && (
+                      <span
+                        className="absolute right-2 top-2 flex size-4 items-center justify-center rounded-full bg-[rgb(var(--acc))] text-white"
+                        aria-hidden
+                      >
+                        <Check className="size-2.5" />
+                      </span>
+                    )}
                     <div className="text-xs font-semibold">{preset.label}</div>
                     <div className="mt-0.5 truncate text-[11px] text-[var(--faint)]">
                       {preset.defaultModel}
@@ -419,7 +515,7 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
               type="button"
               disabled={loading || saving || testing}
               onClick={handleSave}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[rgb(var(--acc))] px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:opacity-90 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[rgb(var(--acc))] px-5 py-2.5 text-sm font-semibold text-white shadow-sm ring-1 ring-[rgb(var(--acc)/0.35)] transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--acc)/0.4)] disabled:opacity-50"
             >
               {saving && <Loader2 className="size-4 animate-spin" aria-hidden />}
               保存配置
@@ -428,7 +524,7 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
               type="button"
               disabled={loading || saving || testing || !settings.apiKey.trim()}
               onClick={handleTest}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-4 py-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--track)] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-4 py-2.5 text-sm font-medium text-[var(--text)] transition-colors hover:border-[var(--border2)] hover:bg-[var(--track)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--acc)/0.25)] disabled:opacity-50"
             >
               {testing && <Loader2 className="size-4 animate-spin" aria-hidden />}
               保存并测试连接
@@ -438,28 +534,47 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
 
         {/* Default Microphone */}
         <section className={cardClass}>
-          <h2 className="flex items-center gap-2 text-base font-bold">
-            <Mic className="size-4 text-[rgb(var(--acc))]" aria-hidden />
-            默认麦克风设置
-          </h2>
-          <p className="mt-1 text-xs text-[var(--faint)]">
-            设为固定默认后，每次进入调音器、入门或爬格子都会优先使用它；找不到时直接报错，不会静默回退到系统默认，也不会抹掉你的选择。临时切换其他设备不会覆盖这里的默认设置。
-          </p>
-
-          <div className="mt-4 flex flex-wrap items-center gap-2 text-sm">
-            <span className="text-[var(--muted)]">当前固定默认：</span>
-            <span className="font-semibold text-[var(--text)]">
-              {defaultMicId ? defaultMicLabel || '默认麦克风' : '未设置'}
+          <div className="flex items-center gap-3">
+            <span className={iconBadgeClass}>
+              <Mic className="size-4" aria-hidden />
             </span>
+            <div>
+              <h2 className="text-base font-bold leading-tight">默认麦克风设置</h2>
+              <p className="mt-0.5 text-xs text-[var(--faint)]">
+                设为固定默认后，每次进入调音器、入门或爬格子都会优先使用它；找不到时直接报错，不会静默回退到系统默认，也不会抹掉你的选择。临时切换其他设备不会覆盖这里的默认设置。
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 px-3.5 py-3">
+            <span className={iconBadgeClass}>
+              <Mic className="size-4" aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-semibold text-[var(--faint)]">当前固定默认</div>
+              <div className="mt-0.5 truncate text-sm font-semibold text-[var(--text)]">
+                {defaultMicId ? defaultMicLabel || '默认麦克风' : '未设置'}
+              </div>
+            </div>
             <span
-              className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
                 !defaultMicId
-                  ? 'border-[var(--border)] bg-[var(--sunken)] text-[var(--faint)]'
+                  ? 'border-[var(--border)] bg-[var(--panel)] text-[var(--faint)]'
                   : defaultMicMissing
                     ? 'border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300'
                     : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
               }`}
             >
+              <span
+                className={`size-1.5 rounded-full ${
+                  !defaultMicId
+                    ? 'bg-[var(--ghost)]'
+                    : defaultMicMissing
+                      ? 'bg-rose-500'
+                      : 'animate-pulse bg-emerald-500'
+                }`}
+                aria-hidden
+              />
               {defaultMicStatus}
             </span>
           </div>
@@ -553,18 +668,25 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
 
         {/* Database Status & Q&A Storage Management */}
         <section className={cardClass}>
-          <h2 className="flex items-center gap-2 text-base font-bold">
-            <Database className="size-4 text-[rgb(var(--acc))]" aria-hidden />
-            本地数据库与问答存储
-          </h2>
-          <p className="mt-1 text-xs text-[var(--faint)]">
-            API Key 仅保存在你的本地数据库中，不会上传至任何第三方服务器（仅在提问时直接请求你配置的模型接口）
-          </p>
+          <div className="flex items-center gap-3">
+            <span className={iconBadgeClass}>
+              <Database className="size-4" aria-hidden />
+            </span>
+            <div>
+              <h2 className="text-base font-bold leading-tight">本地数据库与问答存储</h2>
+              <p className="mt-0.5 text-xs text-[var(--faint)]">
+                API Key 仅保存在你的本地数据库中，不会上传至任何第三方服务器（仅在提问时直接请求你配置的模型接口）
+              </p>
+            </div>
+          </div>
 
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3">
-              <div className="text-[11px] text-[var(--faint)]">存储引擎</div>
-              <div className="mt-1 text-sm font-semibold">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--faint)]">
+                <Database className="size-3.5" aria-hidden />
+                存储引擎
+              </div>
+              <div className="mt-1.5 text-sm font-semibold leading-snug text-[var(--text)]">
                 {dbInfo
                   ? dbInfo.backend === 'rust-sqlite'
                     ? 'Rust 本地 SQLite (rusqlite)'
@@ -574,22 +696,31 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
                   : '检测中...'}
               </div>
             </div>
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3">
-              <div className="text-[11px] text-[var(--faint)]">已存问答数量</div>
-              <div className="mt-1 text-sm font-semibold tabular-nums">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--faint)]">
+                <MessagesSquare className="size-3.5" aria-hidden />
+                已存问答数量
+              </div>
+              <div className="mt-1.5 text-sm font-semibold tabular-nums text-[var(--text)]">
                 {dbInfo ? `${dbInfo.qaCount} 条` : '-'}
               </div>
             </div>
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3">
-              <div className="text-[11px] text-[var(--faint)]">爬格子报告条数</div>
-              <div className="mt-1 text-sm font-semibold tabular-nums">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--faint)]">
+                <Activity className="size-3.5" aria-hidden />
+                爬格子报告条数
+              </div>
+              <div className="mt-1.5 text-sm font-semibold tabular-nums text-[var(--text)]">
                 {dbInfo ? `${dbInfo.spiderRunCount ?? 0} 条` : '-'}
               </div>
             </div>
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3">
-              <div className="text-[11px] text-[var(--faint)]">存储位置</div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--faint)]">
+                <MapPin className="size-3.5" aria-hidden />
+                存储位置
+              </div>
               <div
-                className="mt-1 truncate font-mono text-xs text-[var(--muted)]"
+                className="mt-1.5 truncate font-mono text-xs text-[var(--muted)]"
                 title={dbInfo?.location}
               >
                 {dbInfo?.location ?? '-'}
@@ -597,7 +728,7 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-2.5">
+          <div className="mt-5 flex flex-wrap items-center gap-2.5 border-t border-[var(--border)] pt-4">
             <button
               type="button"
               onClick={handleExportQa}
@@ -607,35 +738,37 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
               导出问答记录 (JSON)
             </button>
 
-            {!confirmClear ? (
-              <button
-                type="button"
-                disabled={!dbInfo || dbInfo.qaCount === 0}
-                onClick={() => setConfirmClear(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-500 hover:bg-rose-500/15 disabled:opacity-40"
-              >
-                <Trash2 className="size-3.5" aria-hidden />
-                清空全部问答
-              </button>
-            ) : (
-              <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-1.5">
-                <span className="text-xs text-rose-500">确定删除所有问答记录？</span>
+            <div className="flex flex-wrap items-center gap-2.5 sm:ml-auto">
+              {!confirmClear ? (
                 <button
                   type="button"
-                  onClick={handleClearQa}
-                  className="rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-600"
+                  disabled={!dbInfo || dbInfo.qaCount === 0}
+                  onClick={() => setConfirmClear(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-500 transition-colors hover:bg-rose-500/15 disabled:opacity-40"
                 >
-                  确认清空
+                  <Trash2 className="size-3.5" aria-hidden />
+                  清空全部问答
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(false)}
-                  className="rounded-lg px-2 py-1 text-xs text-[var(--muted)] hover:bg-[var(--sunken)]"
-                >
-                  取消
-                </button>
-              </div>
-            )}
+              ) : (
+                <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-1.5">
+                  <span className="text-xs text-rose-500">确定删除所有问答记录？</span>
+                  <button
+                    type="button"
+                    onClick={handleClearQa}
+                    className="rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-600"
+                  >
+                    确认清空
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(false)}
+                    className="rounded-lg px-2 py-1 text-xs text-[var(--muted)] hover:bg-[var(--sunken)]"
+                  >
+                    取消
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </section>
       </div>

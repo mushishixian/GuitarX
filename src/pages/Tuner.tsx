@@ -97,8 +97,8 @@ function getTuningDirection(result: Omit<PitchResult, 'clarity'> | null): {
 }
 
 function TunerGauge({ result }: { result: Omit<PitchResult, 'clarity'> | null }) {
-  const cx = 200
-  const cy = 200
+  const cx = 230
+  const cy = 172
   const point = (value: number, r: number) => {
     const a = ((value * 2.2 - 90) * Math.PI) / 180
     return [cx + r * Math.cos(a), cy + r * Math.sin(a)] as const
@@ -107,27 +107,28 @@ function TunerGauge({ result }: { result: Omit<PitchResult, 'clarity'> | null })
   const needleRef = useRef<SVGGElement | null>(null)
   const currentRef = useRef(0)
 
+  // Keep the original damped needle motion; only the pivot follows the new cx/cy.
   useEffect(() => {
     let raf = 0
     const tick = () => {
       const diff = targetCents - currentRef.current
       if (Math.abs(diff) < 0.05) {
         currentRef.current = targetCents
-        needleRef.current?.setAttribute('transform', `rotate(${targetCents * 2.2} 200 200)`)
+        needleRef.current?.setAttribute('transform', `rotate(${targetCents * 2.2} ${cx} ${cy})`)
         return
       }
       currentRef.current += diff * 0.18
-      needleRef.current?.setAttribute('transform', `rotate(${currentRef.current * 2.2} 200 200)`)
+      needleRef.current?.setAttribute('transform', `rotate(${currentRef.current * 2.2} ${cx} ${cy})`)
       raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [targetCents])
+  }, [targetCents, cx, cy])
 
   const dir = getTuningDirection(result)
   const inTune = dir.kind === 'ok'
-  const [sweetStartX, sweetStartY] = point(-6, 155)
-  const [sweetEndX, sweetEndY] = point(6, 155)
+  const [sweetStartX, sweetStartY] = point(-6, 118)
+  const [sweetEndX, sweetEndY] = point(6, 118)
 
   const pillFill =
     dir.kind === 'ok'
@@ -145,72 +146,219 @@ function TunerGauge({ result }: { result: Omit<PitchResult, 'clarity'> | null })
         : dir.kind === 'high'
           ? '#f43f5e'
           : 'var(--gauge-label)'
+  const needleColor =
+    dir.kind === 'ok'
+      ? '#10b981'
+      : dir.kind === 'low'
+        ? '#f59e0b'
+        : dir.kind === 'high'
+          ? '#f43f5e'
+          : 'var(--gauge-needle)'
+  const haloInner =
+    dir.kind === 'ok'
+      ? 'rgba(16,185,129,0.32)'
+      : dir.kind === 'low'
+        ? 'rgba(245,158,11,0.30)'
+        : dir.kind === 'high'
+          ? 'rgba(244,63,94,0.28)'
+          : 'rgba(148,163,184,0.15)'
+  const haloMid =
+    dir.kind === 'ok'
+      ? 'rgba(16,185,129,0.12)'
+      : dir.kind === 'low'
+        ? 'rgba(245,158,11,0.11)'
+        : dir.kind === 'high'
+          ? 'rgba(244,63,94,0.10)'
+          : 'rgba(148,163,184,0.05)'
+
+  const rawNote = result?.note ?? '--'
+  const noteMatch = /^([A-G]#?)(-?\d+)?$/.exec(rawNote)
+  const noteName = noteMatch ? noteMatch[1] : rawNote
+  const octave = noteMatch?.[2] ?? ''
+  const centsText = result ? `${result.cents > 0 ? '+' : ''}${result.cents}c` : '等待输入'
+  // 25 arc LEDs: -48c..+48c every 4c; lit from 0c toward the measured cents.
+  const ledValues = Array.from({ length: 25 }, (_, i) => -48 + i * 4)
+  const isLedLit = (v: number) => {
+    if (!result) return false
+    if (inTune) return Math.abs(v) <= 4
+    return targetCents >= 0 ? v >= 0 && v <= targetCents : v <= 0 && v >= targetCents
+  }
 
   return (
-    <svg viewBox="0 0 400 295" className="mx-auto h-full max-h-[270px] w-full select-none" aria-hidden>
-      {/* Green sweet-spot arc (-6c to +6c) */}
-      <path
-        d={`M ${sweetStartX} ${sweetStartY} A 155 155 0 0 1 ${sweetEndX} ${sweetEndY}`}
-        fill="none"
-        stroke="#10b981"
-        strokeWidth="6"
-        strokeLinecap="round"
-        opacity={0.75}
-      />
+    <div className="w-full">
+      <svg viewBox="0 0 460 320" className="mx-auto h-full max-h-[320px] w-full select-none" aria-hidden>
+        <defs>
+          <radialGradient id="tuner-halo" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor={haloInner} />
+            <stop offset="55%" stopColor={haloMid} />
+            <stop offset="100%" stopColor="rgba(148,163,184,0)" />
+          </radialGradient>
+          <linearGradient id="tuner-dial-metal" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#94a3b8" stopOpacity="0.20" />
+            <stop offset="48%" stopColor="#94a3b8" stopOpacity="0.04" />
+            <stop offset="100%" stopColor="#94a3b8" stopOpacity="0.14" />
+          </linearGradient>
+          <linearGradient id="tuner-hub-metal" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#e2e8f0" />
+            <stop offset="45%" stopColor="#94a3b8" />
+            <stop offset="100%" stopColor="#e2e8f0" />
+          </linearGradient>
+          <filter id="tuner-led-glow" x="-60%" y="-60%" width="220%" height="220%">
+            <feGaussianBlur stdDeviation="3.5" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
 
-      {Array.from({ length: 21 }, (_, i) => -50 + i * 5).map((v) => {
-        const [x1, y1] = point(v, 146)
-        const [x2, y2] = point(v, v % 10 === 0 ? 164 : 156)
-        return (
-          <line
-            key={v}
-            x1={x1}
-            y1={y1}
-            x2={x2}
-            y2={y2}
-            stroke={v === 0 ? '#10b981' : 'var(--gauge-tick)'}
-            strokeWidth={v === 0 ? '2.5' : '1.5'}
+        {/* Ambient halo behind the dial, tinted by tuning state */}
+        <circle cx={cx} cy={cy} r={168} fill="url(#tuner-halo)" />
+        <circle cx={cx} cy={cy} r={158} fill="none" stroke="var(--border)" strokeWidth="1" opacity={0.55} />
+
+        {/* Brushed-metal dial disc with a double ring */}
+        <circle cx={cx} cy={cy} r={108} fill="var(--gauge-bg)" stroke="var(--border2)" strokeWidth="1.5" />
+        <circle cx={cx} cy={cy} r={100} fill="url(#tuner-dial-metal)" stroke="var(--border)" strokeWidth="1" />
+
+        {/* Green sweet-spot arc (-6c to +6c) */}
+        <path
+          d={`M ${sweetStartX} ${sweetStartY} A 118 118 0 0 1 ${sweetEndX} ${sweetEndY}`}
+          fill="none"
+          stroke="#10b981"
+          strokeWidth="3"
+          strokeLinecap="round"
+          opacity={0.65}
+        />
+
+        {Array.from({ length: 21 }, (_, i) => -50 + i * 5).map((v) => {
+          const [x1, y1] = point(v, 126)
+          const [x2, y2] = point(v, v % 10 === 0 ? 142 : 136)
+          return (
+            <line
+              key={v}
+              x1={x1}
+              y1={y1}
+              x2={x2}
+              y2={y2}
+              stroke={v === 0 ? '#10b981' : 'var(--gauge-tick)'}
+              strokeWidth={v === 0 ? '2.5' : '1.5'}
+            />
+          )
+        })}
+
+        {Array.from({ length: 11 }, (_, i) => -50 + i * 10).map((v) => {
+          const [x, y] = point(v, 162)
+          return (
+            <text key={v} x={x} y={y} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--gauge-label)">
+              {v > 0 ? `+${v}` : v}
+            </text>
+          )
+        })}
+
+        {/* 25 segmented arc LEDs (-50c..+50c nominal, centres -48c..+48c) */}
+        {ledValues.map((v) => {
+          const lit = isLedLit(v)
+          const locked = inTune && Math.abs(v) <= 4
+          const color = v < -6 ? '#f59e0b' : v > 6 ? '#f43f5e' : '#10b981'
+          const [x1, y1] = point(v - 1.4, 148)
+          const [x2, y2] = point(v + 1.4, 148)
+          return (
+            <path
+              key={v}
+              d={`M ${x1} ${y1} A 148 148 0 0 1 ${x2} ${y2}`}
+              fill="none"
+              stroke={color}
+              strokeWidth={locked ? '11' : '9'}
+              strokeLinecap="round"
+              opacity={lit ? 1 : 0.14}
+              filter={lit ? 'url(#tuner-led-glow)' : undefined}
+            />
+          )
+        })}
+
+        <g ref={needleRef} transform={`rotate(${targetCents * 2.2} ${cx} ${cy})`}>
+          {/* Tapered needle body */}
+          <polygon
+            points={`${cx - 4.5},${cy} ${cx + 4.5},${cy} ${cx + 1.1},${cy - 118} ${cx - 1.1},${cy - 118}`}
+            fill={needleColor}
           />
-        )
-      })}
+          {/* Glowing tapered tip */}
+          <polygon
+            points={`${cx - 4},${cy - 112} ${cx + 4},${cy - 112} ${cx},${cy - 138}`}
+            fill={needleColor}
+            filter={result ? 'url(#tuner-led-glow)' : undefined}
+          />
+          {/* Short counter-tail */}
+          <polygon points={`${cx - 3},${cy} ${cx + 3},${cy} ${cx},${cy + 20}`} fill="var(--gauge-tick)" opacity={0.8} />
+        </g>
 
-      {Array.from({ length: 11 }, (_, i) => -50 + i * 10).map((v) => {
-        const [x, y] = point(v, 179)
-        return (
-          <text key={v} x={x} y={y} textAnchor="middle" fontSize="12" fontWeight="600" fill="var(--gauge-label)">
-            {v > 0 ? `+${v}` : v}
-          </text>
-        )
-      })}
+        {/* Brushed centre hub */}
+        <circle cx={cx} cy={cy} r={16} fill="var(--gauge-bg)" stroke="var(--border2)" strokeWidth="1.5" />
+        <circle cx={cx} cy={cy} r={10} fill="url(#tuner-hub-metal)" stroke="var(--border2)" strokeWidth="1" />
+        <circle cx={cx} cy={cy} r={3.5} fill={needleColor} />
 
-      <circle cx={cx} cy={cy} r={96} fill="var(--gauge-bg)" stroke="var(--border2)" strokeWidth="1.5" />
+        {/* High-contrast readout: main note + superscript octave */}
+        <text x={cx} y={cy + 62} textAnchor="middle" fontSize="52" fontWeight="800" fill="var(--gauge-text)">
+          {noteName}
+          {octave && (
+            <tspan fontSize="28" fontWeight="700" dy="-24">
+              {octave}
+            </tspan>
+          )}
+        </text>
+        <line x1={cx} y1={cy + 72} x2={cx} y2={cy + 90} stroke="var(--border2)" strokeWidth="1" />
+        <text
+          x={cx - 10}
+          y={cy + 86}
+          textAnchor="end"
+          fontSize="15"
+          fontWeight="600"
+          fill="var(--gauge-label)"
+        >
+          {result ? `${result.frequency.toFixed(1)} Hz` : '-- Hz'}
+        </text>
+        <text
+          x={cx + 10}
+          y={cy + 86}
+          textAnchor="start"
+          fontSize="15"
+          fontWeight="700"
+          fill={pillText}
+        >
+          {centsText}
+        </text>
 
-      <g ref={needleRef} transform={`rotate(${targetCents * 2.2} ${cx} ${cy})`}>
-        <line
-          x1={cx}
-          y1={cy}
-          x2={cx}
-          y2={cy - 148}
-          stroke={inTune ? '#10b981' : 'var(--gauge-needle)'}
-          strokeWidth="2.5"
-        />
-        <polygon
-          points={`${cx - 6},${cy - 140} ${cx + 6},${cy - 140} ${cx},${cy - 155}`}
-          fill={inTune ? '#10b981' : 'var(--gauge-needle)'}
-        />
-      </g>
+        <rect x={cx - 128} y={cy + 96} width="256" height="28" rx="14" fill={pillFill} stroke={pillText} strokeOpacity="0.35" />
+        <text x={cx} y={cy + 114} textAnchor="middle" fontSize="13" fontWeight="700" fill={pillText}>
+          {dir.text}
+        </text>
+      </svg>
 
-      <text x={cx} y={cy - 10} textAnchor="middle" fontSize="64" fontWeight="800" fill="var(--gauge-text)">
-        {result?.note ?? '--'}
-      </text>
-      <text x={cx} y={cy + 22} textAnchor="middle" fontSize="16" fill="var(--gauge-label)">
-        {result ? `${result.frequency.toFixed(1)} Hz` : '准备调音'}
-      </text>
-      <rect x={cx - 115} y={cy + 36} width="230" height="28" rx="14" fill={pillFill} />
-      <text x={cx} y={cy + 54} textAnchor="middle" fontSize="13" fontWeight="700" fill={pillText}>
-        {dir.text}
-      </text>
-    </svg>
+      {/* Cent balance bar: a glanceable left/right read under the dial */}
+      <div className="mx-auto mt-1 w-full max-w-[420px] px-2 pb-1" aria-hidden>
+        <div
+          className="relative h-2 rounded-full"
+          style={{
+            background:
+              'linear-gradient(90deg, rgba(245,158,11,0.75) 0%, rgba(245,158,11,0.30) 38%, rgba(16,185,129,0.90) 47%, rgba(16,185,129,0.90) 53%, rgba(244,63,94,0.30) 62%, rgba(244,63,94,0.75) 100%)',
+          }}
+        >
+          <span className="absolute left-1/2 top-1/2 h-3.5 w-px -translate-x-1/2 -translate-y-1/2 bg-white/80" />
+          <span
+            className="absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 bg-white shadow transition-all duration-150"
+            style={{
+              left: `${((targetCents + 50) / 100) * 100}%`,
+              borderColor: pillText,
+            }}
+          />
+        </div>
+        <div className="mt-1 flex justify-between text-[10px] font-medium tabular-nums text-[var(--faint)]">
+          <span>-50c</span>
+          <span className="font-bold text-emerald-500">0c</span>
+          <span>+50c</span>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -236,17 +384,29 @@ function InputWaveform({
   }, [samples, gain])
 
   return (
-    <div
-      className="flex h-20 items-center gap-[2px] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-2"
-      aria-hidden
-    >
-      {bars.map((h, i) => (
-        <span
-          key={i}
-          className="w-[2px] flex-1 rounded-full bg-emerald-400/75"
-          style={{ height: `${Math.min(96, h)}%` }}
-        />
-      ))}
+    <div className="relative" aria-hidden>
+      <div
+        className="flex h-20 items-center gap-[2px] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-2"
+        style={{
+          backgroundImage:
+            'linear-gradient(rgba(148,163,184,0.14) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.14) 1px, transparent 1px)',
+          backgroundSize: '24px 24px',
+        }}
+      >
+        {bars.map((h, i) => (
+          <span
+            key={i}
+            className="w-[2px] flex-1 rounded-full bg-gradient-to-t from-emerald-500/70 via-emerald-400/85 to-emerald-300"
+            style={{
+              height: `${Math.min(96, h)}%`,
+              boxShadow: '0 0 6px rgba(52,211,153,0.55)',
+            }}
+          />
+        ))}
+      </div>
+      <span className="absolute right-2 top-2 flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 backdrop-blur-sm dark:text-emerald-300">
+        波形预览
+      </span>
     </div>
   )
 }
@@ -276,8 +436,22 @@ function LiveWaveform({
       const ctx = canvas.getContext('2d')
       if (!ctx || canvas.width === 0) return
       ctx.clearRect(0, 0, canvas.width, canvas.height)
-      ctx.strokeStyle = 'rgba(148,163,184,0.28)'
+
+      // Oscilloscope grid (verticals + quartiles), centre line kept stronger.
       ctx.lineWidth = 1
+      ctx.strokeStyle = 'rgba(148,163,184,0.14)'
+      ctx.beginPath()
+      for (let i = 1; i < 8; i++) {
+        const gx = (canvas.width / 8) * i
+        ctx.moveTo(gx, 0)
+        ctx.lineTo(gx, canvas.height)
+      }
+      for (const frac of [0.25, 0.75]) {
+        ctx.moveTo(0, canvas.height * frac)
+        ctx.lineTo(canvas.width, canvas.height * frac)
+      }
+      ctx.stroke()
+      ctx.strokeStyle = 'rgba(148,163,184,0.28)'
       ctx.beginPath()
       ctx.moveTo(0, canvas.height * 0.5)
       ctx.lineTo(canvas.width, canvas.height * 0.5)
@@ -286,29 +460,55 @@ function LiveWaveform({
       const ring = ringRef.current
       const display = 4096
       const startIdx = (ringPosRef.current - display + ring.length * 2) % ring.length
-      ctx.beginPath()
-      for (let x = 0; x < canvas.width; x++) {
-        const idx = Math.floor((x / canvas.width) * display)
-        const raw = ring[(startIdx + idx) % ring.length] ?? 0
-        const v = Math.max(-1, Math.min(1, raw * 2.2))
-        const y = canvas.height / 2 - v * (canvas.height / 2) * 0.92
-        if (x === 0) ctx.moveTo(x, y)
-        else ctx.lineTo(x, y)
+      const traceWaveform = () => {
+        for (let x = 0; x < canvas.width; x++) {
+          const idx = Math.floor((x / canvas.width) * display)
+          const raw = ring[(startIdx + idx) % ring.length] ?? 0
+          const v = Math.max(-1, Math.min(1, raw * 2.2))
+          const y = canvas.height / 2 - v * (canvas.height / 2) * 0.92
+          if (x === 0) ctx.moveTo(x, y)
+          else ctx.lineTo(x, y)
+        }
       }
+
+      // Translucent emerald-to-transparent area fill under the waveform.
+      const fillGradient = ctx.createLinearGradient(0, 0, 0, canvas.height)
+      fillGradient.addColorStop(0, 'rgba(52,211,153,0.32)')
+      fillGradient.addColorStop(0.5, 'rgba(52,211,153,0.10)')
+      fillGradient.addColorStop(1, 'rgba(52,211,153,0)')
+      ctx.beginPath()
+      traceWaveform()
+      ctx.lineTo(canvas.width, canvas.height)
+      ctx.lineTo(0, canvas.height)
+      ctx.closePath()
+      ctx.fillStyle = fillGradient
+      ctx.fill()
+
+      ctx.beginPath()
+      traceWaveform()
       ctx.strokeStyle = '#34d399'
+      ctx.shadowColor = 'rgba(52,211,153,0.8)'
+      ctx.shadowBlur = Math.max(4, dpr * 6)
       ctx.lineWidth = Math.max(1.5, dpr * 1.8)
       ctx.stroke()
+      ctx.shadowBlur = 0
     }
     raf = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(raf)
   }, [ringRef, ringPosRef])
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="h-20 w-full rounded-xl border border-[var(--border)] bg-[var(--sunken)]"
-      aria-label="实时输入波形"
-    />
+    <div className="relative">
+      <canvas
+        ref={canvasRef}
+        className="block h-20 w-full rounded-xl border border-[var(--border)] bg-[var(--sunken)]"
+        aria-label="实时输入波形"
+      />
+      <span className="absolute right-2 top-2 flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 backdrop-blur-sm dark:text-emerald-300">
+        <span className="size-1.5 animate-pulse rounded-full bg-emerald-400" aria-hidden />
+        LIVE 实时波形
+      </span>
+    </div>
   )
 }
 
@@ -328,22 +528,35 @@ function HeadstockGuide({
   const current = STRINGS[stringIdx]
   const tunedSet = new Set(tunedStrings)
   const posts = [
-    { x: 78, y: 44 },
-    { x: 76, y: 72 },
-    { x: 74, y: 100 },
-    { x: 146, y: 100 },
-    { x: 144, y: 72 },
-    { x: 142, y: 44 },
+    { x: 118, y: 48 },
+    { x: 118, y: 76 },
+    { x: 118, y: 104 },
+    { x: 182, y: 104 },
+    { x: 182, y: 76 },
+    { x: 182, y: 48 },
   ]
-  const nutSlots = [86, 97, 108, 119, 130, 141]
+  const nutSlots = [122, 133, 144, 156, 167, 178]
+  // Real gauge order: string index 0 (6th/low E) is thickest, index 5 (1st/high e) thinnest.
+  const stringGauges = [2.2, 1.9, 1.6, 1.4, 1.1, 0.8]
   const sideLabels: Array<{ text: string; x: number; y: number; anchor: 'end' | 'start'; idx: number }> = [
-    { text: '6·E', x: 38, y: 48, anchor: 'end', idx: 0 },
-    { text: '5·A', x: 38, y: 76, anchor: 'end', idx: 1 },
-    { text: '4·D', x: 38, y: 104, anchor: 'end', idx: 2 },
-    { text: '1·e', x: 182, y: 48, anchor: 'start', idx: 5 },
-    { text: '2·B', x: 182, y: 76, anchor: 'start', idx: 4 },
-    { text: '3·G', x: 182, y: 104, anchor: 'start', idx: 3 },
+    { text: '6·E', x: 92, y: 52, anchor: 'end', idx: 0 },
+    { text: '5·A', x: 92, y: 80, anchor: 'end', idx: 1 },
+    { text: '4·D', x: 92, y: 108, anchor: 'end', idx: 2 },
+    { text: '1·e', x: 208, y: 52, anchor: 'start', idx: 5 },
+    { text: '2·B', x: 208, y: 80, anchor: 'start', idx: 4 },
+    { text: '3·G', x: 208, y: 108, anchor: 'start', idx: 3 },
   ]
+  const dirColor =
+    dirKind === 'ok'
+      ? '#10b981'
+      : dirKind === 'low'
+        ? '#f59e0b'
+        : dirKind === 'high'
+          ? '#f43f5e'
+          : 'var(--acc-hex)'
+  const dirCapsule =
+    dirKind === 'ok' ? '✓ 音准' : dirKind === 'low' ? '拧紧 ↑' : dirKind === 'high' ? '放松 ↓' : ''
+  const progressLabels = STRINGS.map((s) => `${s.no}${s.no === 1 ? 'e' : s.name.charAt(0)}`)
 
   return (
     <section className="rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-4 shadow-sm">
@@ -352,40 +565,84 @@ function HeadstockGuide({
         <span className="text-[11px] text-[var(--faint)]">点击弦钮可手动切弦</span>
       </div>
 
-      <svg viewBox="0 0 220 198" className="mx-auto mt-2 h-44 text-[var(--faint)]" aria-hidden>
+      <svg viewBox="0 0 300 222" className="mx-auto mt-2 h-auto w-full max-w-[300px] text-[var(--faint)]" aria-hidden>
+        <defs>
+          <linearGradient id="headstock-wood" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#9a6535" />
+            <stop offset="45%" stopColor="#7a4a24" />
+            <stop offset="100%" stopColor="#5d3a1a" />
+          </linearGradient>
+          <linearGradient id="string-metal" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#f8fafc" />
+            <stop offset="50%" stopColor="#94a3b8" />
+            <stop offset="100%" stopColor="#e2e8f0" />
+          </linearGradient>
+          <linearGradient id="tuner-metal" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor="#cbd5e1" />
+            <stop offset="50%" stopColor="#f8fafc" />
+            <stop offset="100%" stopColor="#94a3b8" />
+          </linearGradient>
+          <radialGradient id="peg-metal" cx="35%" cy="35%" r="80%">
+            <stop offset="0%" stopColor="#f1f5f9" />
+            <stop offset="55%" stopColor="#94a3b8" />
+            <stop offset="100%" stopColor="#64748b" />
+          </radialGradient>
+          <clipPath id="headstock-clip">
+            <path d="M104 26 Q150 8 196 26 L200 66 Q202 108 190 134 L186 152 L114 152 L110 134 Q98 108 100 66 Z" />
+          </clipPath>
+        </defs>
+
+        {/* Rosewood/mahogany headstock with clipped, pressed grain */}
         <path
-          d="M64 26 Q110 8 156 26 L160 66 Q162 108 150 134 L146 148 L74 148 L70 134 Q58 108 60 66 Z"
-          fill="var(--sunken)"
-          stroke="var(--border2)"
+          d="M104 26 Q150 8 196 26 L200 66 Q202 108 190 134 L186 152 L114 152 L110 134 Q98 108 100 66 Z"
+          fill="url(#headstock-wood)"
+          stroke="#3f2712"
           strokeWidth="1.5"
         />
-        <line x1="74" y1="148" x2="74" y2="190" stroke="var(--border2)" strokeWidth="1.2" />
-        <line x1="146" y1="148" x2="146" y2="190" stroke="var(--border2)" strokeWidth="1.2" />
-        <rect x="74" y="148" width="72" height="5" fill="var(--nut-fill)" />
+        <g clipPath="url(#headstock-clip)">
+          <path d="M118 18 C130 70 112 118 124 160" fill="none" stroke="rgba(0,0,0,0.22)" strokeWidth="2" />
+          <path d="M142 10 C150 66 136 118 148 158" fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="2" />
+          <path d="M166 14 C174 70 160 116 172 158" fill="none" stroke="rgba(0,0,0,0.18)" strokeWidth="2" />
+          <path d="M132 8 C126 60 140 110 132 156" fill="none" stroke="rgba(247,213,160,0.20)" strokeWidth="1.5" />
+          <ellipse cx="150" cy="80" rx="70" ry="70" fill="#ffffff" opacity="0.06" />
+        </g>
+
+        {/* Neck below the nut */}
+        <rect x="114" y="158" width="72" height="56" fill="url(#headstock-wood)" stroke="#3f2712" strokeWidth="1.2" />
+        <rect x="114" y="158" width="72" height="56" fill="#000000" opacity="0.18" />
+        <line x1="114" y1="174" x2="186" y2="174" stroke="rgba(255,255,255,0.18)" strokeWidth="1.2" />
+        <line x1="114" y1="190" x2="186" y2="190" stroke="rgba(255,255,255,0.18)" strokeWidth="1.2" />
+        <line x1="114" y1="204" x2="186" y2="204" stroke="rgba(255,255,255,0.18)" strokeWidth="1.2" />
+
+        {/* Ivory nut */}
+        <rect x="114" y="152" width="72" height="6" rx="2" fill="#f5efe0" stroke="#d6c9a8" strokeWidth="1" />
 
         {posts.map((p, i) => {
           const left = i < 3
           const isActive = i === stringIdx
           const isTuned = tunedSet.has(i)
+          const stateColor = isActive ? dirColor : isTuned ? '#10b981' : undefined
           return (
             <g key={`peg-${i}`} onClick={() => onSelectString(i)} className="cursor-pointer">
               <rect
-                x={left ? p.x - 34 : p.x + 16}
+                x={left ? p.x - 40 : p.x + 18}
                 y={p.y - 6}
-                width="20"
+                width="22"
                 height="12"
-                rx="5"
-                style={{ fill: isActive ? 'var(--acc-hex)' : isTuned ? '#10b981' : 'currentColor' }}
-                opacity={isActive || isTuned ? 1 : 0.45}
+                rx="6"
+                fill={stateColor ?? 'url(#tuner-metal)'}
+                stroke="rgba(0,0,0,0.25)"
+                strokeWidth="1"
+                opacity={isActive || isTuned ? 1 : 0.9}
               />
               <line
                 x1={nutSlots[i]}
-                y1="148"
+                y1="152"
                 x2={p.x}
                 y2={p.y}
-                stroke={isActive ? 'var(--acc-hex)' : isTuned ? '#10b981' : 'currentColor'}
-                strokeWidth={2.4 - i * 0.24}
-                opacity={isActive || isTuned ? 0.95 : 0.5}
+                stroke={stateColor ?? 'url(#string-metal)'}
+                strokeWidth={stringGauges[i]}
+                opacity={isActive || isTuned ? 0.98 : 0.9}
               />
               {isActive && (
                 <circle
@@ -393,7 +650,7 @@ function HeadstockGuide({
                   cy={p.y}
                   r="11"
                   fill="none"
-                  style={{ stroke: 'var(--acc-hex)' }}
+                  stroke={stateColor}
                   strokeWidth="1.8"
                   className="gx-pulse-ring"
                 />
@@ -402,10 +659,36 @@ function HeadstockGuide({
                 cx={p.x}
                 cy={p.y}
                 r="6.5"
-                style={{ fill: isActive ? 'var(--acc-hex)' : isTuned ? '#10b981' : 'var(--panel)' }}
-                stroke={isActive ? '#ffffff' : isTuned ? '#10b981' : 'currentColor'}
+                fill={stateColor ?? 'url(#peg-metal)'}
+                stroke={isActive || isTuned ? '#ffffff' : '#475569'}
                 strokeWidth="1.5"
               />
+              {/* Direction capsule beside the active peg (hidden side label gives it room) */}
+              {isActive && dirKind !== 'idle' && (
+                <g pointerEvents="none">
+                  <rect
+                    x={left ? 12 : 226}
+                    y={p.y - 10}
+                    width="58"
+                    height="20"
+                    rx="10"
+                    fill={dirColor}
+                    fillOpacity="0.18"
+                    stroke={dirColor}
+                    strokeWidth="1.2"
+                  />
+                  <text
+                    x={left ? 41 : 255}
+                    y={p.y + 4}
+                    textAnchor="middle"
+                    fontSize="11"
+                    fontWeight="800"
+                    fill={dirColor}
+                  >
+                    {dirCapsule}
+                  </text>
+                </g>
+              )}
             </g>
           )
         })}
@@ -413,6 +696,7 @@ function HeadstockGuide({
         {sideLabels.map((l) => {
           const isActive = l.idx === stringIdx
           const isTuned = tunedSet.has(l.idx)
+          if (isActive && dirKind !== 'idle') return null
           return (
             <text
               key={`${l.text}-${l.x}`}
@@ -430,6 +714,32 @@ function HeadstockGuide({
           )
         })}
       </svg>
+
+      {/* Six-string completion dots: green check once a string is tuned */}
+      <div className="mt-1 flex items-center justify-between gap-1" aria-label="已调弦进度">
+        {STRINGS.map((s, i) => {
+          const tuned = tunedSet.has(i)
+          const active = i === stringIdx
+          return (
+            <button
+              key={s.no}
+              type="button"
+              onClick={() => onSelectString(i)}
+              title={`${s.no}弦 ${s.name}`}
+              className={`flex size-8 items-center justify-center rounded-full border text-[10px] font-bold transition-colors ${
+                tuned
+                  ? 'border-emerald-500 bg-emerald-500 text-white'
+                  : active
+                    ? 'border-[rgb(var(--acc))] text-[rgb(var(--acc))]'
+                    : 'border-[var(--border2)] text-[var(--faint)] hover:border-[var(--border)]'
+              }`}
+            >
+              {tuned ? <Check className="size-3.5" aria-hidden /> : progressLabels[i]}
+            </button>
+          )
+        })}
+        <span className="text-[11px] tabular-nums text-[var(--faint)]">{tunedStrings.length}/6</span>
+      </div>
 
       <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/70 px-3 py-2 text-xs">
         <span className="text-[var(--faint)]">当前弦：</span>
@@ -863,7 +1173,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Top Context Bar */}
       <div className="relative z-20 shrink-0 border-b border-[var(--border)] bg-[var(--panel)]/65 px-4 py-2 lg:px-6">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             {/* Audio status pill */}
             <span
@@ -1345,7 +1655,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
       </div>
 
       {/* Main 2-Column Studio Stage */}
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 p-4 lg:p-6">
+      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-4 p-4 lg:p-6">
         {liveError && (
           <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs font-medium text-red-500">
             {liveError}
@@ -1375,7 +1685,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
           </div>
         )}
 
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_350px]">
           {/* Left Hero Gauge Card */}
           <section className="flex flex-col gap-4 rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-5 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1439,26 +1749,48 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
                       setMode('manual')
                       setSelectedIdx(i)
                     }}
-                    className={`relative rounded-xl border px-2 py-2.5 text-center transition-all ${
+                    className={`relative overflow-hidden rounded-2xl border px-2 pb-2.5 pt-3 text-center transition-all ${
                       isActive
-                        ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc))] text-white shadow-sm'
+                        ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc))] text-white shadow-[0_0_22px_rgb(var(--acc)/0.35)]'
                         : isTuned
-                          ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                          : 'border-[var(--border)] bg-[var(--sunken)]/70 text-[var(--muted)] hover:border-[var(--border2)] hover:bg-[var(--sunken)]'
+                          ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-700 shadow-[0_0_14px_rgba(16,185,129,0.18)] dark:text-emerald-300'
+                          : 'border-[var(--border)] bg-gradient-to-b from-[var(--sunken)] to-[var(--sunken)]/70 text-[var(--muted)] shadow-sm hover:border-[var(--border2)] hover:bg-[var(--sunken)]'
                     }`}
                   >
                     {isTuned && !isActive && (
                       <Check className="absolute right-1.5 top-1.5 size-3 text-emerald-500" aria-hidden />
                     )}
-                    <span className="block text-sm font-bold">
-                      {s.no}弦 · {frequencyToPitch(midiToFrequency(targets[i])).note}
+                    {/* Mini string line on top, drawn at the string's real relative gauge */}
+                    <span
+                      aria-hidden
+                      className="mx-auto mb-2 block rounded-full"
+                      style={{
+                        width: '62%',
+                        height: `${3 - i * 0.35}px`,
+                        background: isActive
+                          ? 'rgba(255,255,255,0.95)'
+                          : isTuned
+                            ? '#10b981'
+                            : 'linear-gradient(90deg, transparent, var(--faint), transparent)',
+                        boxShadow: isActive || isTuned ? '0 0 8px currentColor' : undefined,
+                      }}
+                    />
+                    <span className="block text-base font-extrabold leading-none">
+                      {frequencyToPitch(midiToFrequency(targets[i])).note}
+                    </span>
+                    <span
+                      className={`mt-1 block text-[11px] font-medium ${
+                        isActive ? 'text-white/85' : 'text-[var(--faint)]'
+                      }`}
+                    >
+                      {s.no}弦
                     </span>
                     <span
                       className={`mt-0.5 block text-[11px] tabular-nums ${
                         isActive ? 'text-white/80' : 'text-[var(--faint)]'
                       }`}
                     >
-                      {targetFreq(i).toFixed(1)}Hz
+                      {targetFreq(i).toFixed(1)} Hz
                     </span>
                   </button>
                 )

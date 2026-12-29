@@ -143,12 +143,12 @@ export interface LeftHandDiagramProps {
   collapsibleFretMini?: boolean
 }
 
-// Compact horizontal fretboard inside LeftHandDiagram (viewBox 380x118 + status strip below)
-const LH_NUT_X = 56
-const LH_BAY_W = 72
-const LH_NECK_TOP = 18
-const LH_STRING_TOP = 27
-const LH_STRING_GAP = 9.6
+// Compact horizontal fretboard inside LeftHandDiagram (viewBox 420x154 + status strip below)
+const LH_NUT_X = 62
+const LH_BAY_W = 82
+const LH_NECK_TOP = 24
+const LH_STRING_TOP = 35
+const LH_STRING_GAP = 16.5
 const lhStringY = (stringIdx: number) => LH_STRING_TOP + (5 - stringIdx) * LH_STRING_GAP // 5=1弦 top .. 0=6弦 bottom
 const lhBayPressX = (bayIndex: number) => LH_NUT_X + bayIndex * LH_BAY_W + LH_BAY_W * 0.78
 
@@ -280,30 +280,30 @@ export function LeftHandDiagram({
     >
       <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
-          <span className="text-xs font-bold text-[var(--text)]">左手实时按弦</span>
-          <span className="rounded-full bg-[rgb(var(--acc)/0.14)] px-2 py-0.5 text-[10px] font-bold text-[rgb(var(--acc))]">
+          <span className="text-sm font-bold text-[var(--text)]">左手实时按弦</span>
+          <span className="rounded-full bg-[rgb(var(--acc)/0.14)] px-2.5 py-0.5 text-xs font-bold text-[rgb(var(--acc))]">
             {statusPill}
           </span>
         </div>
-        <span className="text-[10px] font-semibold text-[var(--faint)]">← 琴头 · 琴体 →</span>
+        <span className="text-[11px] font-semibold text-[var(--faint)]">← 琴头 · 琴体 →</span>
       </div>
 
       <svg
-        viewBox="0 0 380 118"
+        viewBox="0 0 420 154"
         className="mx-auto h-auto w-full select-none overflow-hidden rounded-lg"
         role="img"
         aria-label={`左手实时按弦示意图：琴头在左、琴体在右，当前${statusPill}`}
       >
         {/* Top orientation & fret numbers */}
-        <text x={8} y={12} fontSize={9.5} fontWeight={700} fill="var(--muted)">← 琴头</text>
-        <text x={372} y={12} textAnchor="end" fontSize={9.5} fontWeight={700} fill="var(--muted)">琴体 →</text>
+        <text x={8} y={15} fontSize={12} fontWeight={700} fill="var(--muted)">← 琴头</text>
+        <text x={412} y={15} textAnchor="end" fontSize={12} fontWeight={700} fill="var(--muted)">琴体 →</text>
         {[0, 1, 2, 3].map((bay) => (
           <text
             key={bay}
             x={LH_NUT_X + (bay + 0.5) * LH_BAY_W}
-            y={12}
+            y={15}
             textAnchor="middle"
-            fontSize={10}
+            fontSize={12}
             fontWeight={700}
             fill="var(--faint)"
           >
@@ -315,8 +315,8 @@ export function LeftHandDiagram({
         <rect
           x={LH_NUT_X}
           y={LH_NECK_TOP}
-          width={LH_BAY_W * 4 + 14}
-          height={62}
+          width={LH_BAY_W * 4 + 16}
+          height={104}
           rx={6}
           fill="var(--fret-wood)"
           stroke="var(--border2)"
@@ -330,11 +330,11 @@ export function LeftHandDiagram({
           const ix = LH_NUT_X + (bay + 0.5) * LH_BAY_W
           return fretNo === 12 ? (
             <g key={`inlay-${bay}`} opacity={0.35}>
-              <circle cx={ix} cy={40} r={3.2} fill="var(--gauge-tick)" />
-              <circle cx={ix} cy={58} r={3.2} fill="var(--gauge-tick)" />
+              <circle cx={ix} cy={LH_NECK_TOP + 34} r={3.2} fill="var(--gauge-tick)" />
+              <circle cx={ix} cy={LH_NECK_TOP + 70} r={3.2} fill="var(--gauge-tick)" />
             </g>
           ) : (
-            <circle key={`inlay-${bay}`} cx={ix} cy={49} r={3.5} fill="var(--gauge-tick)" opacity={0.35} />
+            <circle key={`inlay-${bay}`} cx={ix} cy={LH_NECK_TOP + 52} r={3.5} fill="var(--gauge-tick)" opacity={0.35} />
           )
         })}
 
@@ -343,7 +343,7 @@ export function LeftHandDiagram({
           x1={LH_NUT_X}
           y1={LH_NECK_TOP - 2}
           x2={LH_NUT_X}
-          y2={LH_NECK_TOP + 64}
+          y2={LH_NECK_TOP + 106}
           stroke={effectiveBaseFret === 1 ? 'var(--nut-fill)' : 'var(--fret-wire)'}
           strokeWidth={effectiveBaseFret === 1 ? 5.5 : 2}
           strokeLinecap="round"
@@ -354,7 +354,7 @@ export function LeftHandDiagram({
             x1={LH_NUT_X + i * LH_BAY_W}
             y1={LH_NECK_TOP + 1}
             x2={LH_NUT_X + i * LH_BAY_W}
-            y2={LH_NECK_TOP + 61}
+            y2={LH_NECK_TOP + 103}
             stroke="var(--fret-wire)"
             strokeWidth={1.8}
           />
@@ -372,10 +372,10 @@ export function LeftHandDiagram({
           return (
             <g key={`lh-s-${sIdx}`}>
               <text
-                x={26}
-                y={y + 3.2}
+                x={28}
+                y={y + 4}
                 textAnchor="middle"
-                fontSize={9.5}
+                fontSize={11.5}
                 fontWeight={isTargetStr ? 800 : 600}
                 fill={isTargetStr ? activeColor : 'var(--faint)'}
               >
@@ -386,9 +386,9 @@ export function LeftHandDiagram({
                 className={isTargetStr ? 'gx-string-vibrate' : undefined}
               >
                 <line
-                  x1={44}
+                  x1={48}
                   y1={y}
-                  x2={364}
+                  x2={408}
                   y2={y}
                   stroke={isTargetStr ? activeColor : 'var(--string-metal)'}
                   strokeWidth={isTargetStr ? Math.max(2.1, 1.0 + displayRow * 0.28) : 0.95 + displayRow * 0.26}
@@ -403,7 +403,7 @@ export function LeftHandDiagram({
         {isOpenString && targetStringIdx !== null && (
           <g key={`lopen-${targetStringIdx}-${actionKey}`}>
             <circle
-              cx={44}
+              cx={48}
               cy={lhStringY(targetStringIdx)}
               r={8}
               fill="none"
@@ -412,7 +412,7 @@ export function LeftHandDiagram({
               className="gx-contact-ripple"
             />
             <circle
-              cx={44}
+              cx={48}
               cy={lhStringY(targetStringIdx)}
               r={5.5}
               fill="var(--acc-hex)"
@@ -427,7 +427,7 @@ export function LeftHandDiagram({
           const isAct = c.active
           const isKp = c.keep && !isAct
           const color = isKp ? '#f59e0b' : LEFT_FINGER_COLORS[fId]
-          const r = isAct ? 8.6 : 7.4
+          const r = isAct ? 8.2 : 7.5
           return (
             <g key={`lh-dot-${fId}-${actionKey}`}>
               <circle cx={c.x} cy={c.y} r={r + 4} fill={color} opacity={0.24} />
@@ -453,9 +453,9 @@ export function LeftHandDiagram({
               />
               <text
                 x={c.x}
-                y={c.y + 3.4}
+                y={c.y + 3.7}
                 textAnchor="middle"
-                fontSize={10}
+                fontSize={10.5}
                 fontWeight={800}
                 fill="#ffffff"
                 pointerEvents="none"
@@ -464,10 +464,10 @@ export function LeftHandDiagram({
               </text>
               {isKp && (
                 <g>
-                  <circle cx={c.x + r - 1} cy={c.y - r + 1} r={6} fill="#f59e0b" stroke="#ffffff" strokeWidth={1.1} />
+                  <circle cx={c.x - r - 7.5} cy={c.y} r={5.8} fill="#f59e0b" stroke="#ffffff" strokeWidth={1.1} />
                   <text
-                    x={c.x + r - 1}
-                    y={c.y - r + 4.2}
+                    x={c.x - r - 7.5}
+                    y={c.y + 2.6}
                     textAnchor="middle"
                     fontSize={7.5}
                     fontWeight={800}
@@ -493,10 +493,10 @@ export function LeftHandDiagram({
         )}
 
         {/* Bottom hint */}
-        <text x={8} y={112} fontSize={9} fill="var(--faint)">
+        <text x={8} y={147} fontSize={11} fill="var(--faint)">
           {isOpenString ? '左手松开 · 弹空弦（琴枕左侧空弦圈）' : '指尖贴品格右端 · 紧贴靠琴体一侧品丝按实'}
         </text>
-        <text x={372} y={112} textAnchor="end" fontSize={9} fontWeight={600} fill="var(--muted)">
+        <text x={412} y={147} textAnchor="end" fontSize={11} fontWeight={600} fill="var(--muted)">
           {effectiveBaseFret}–{effectiveBaseFret + 3}品窗口
         </text>
       </svg>
@@ -536,21 +536,21 @@ export function LeftHandDiagram({
               }}
             >
               <span
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-extrabold text-white"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white"
                 style={{ backgroundColor: state === 'active' || state === 'keep' ? (state === 'keep' ? '#f59e0b' : color) : color, opacity: state === 'idle' ? 0.45 : 1 }}
               >
                 {fId}
               </span>
               <span className="min-w-0 leading-tight">
                 <span
-                  className="block truncate text-[11px] font-bold"
+                  className="block truncate text-xs font-bold"
                   style={{ color: state === 'active' ? '#ffffff' : 'var(--text)' }}
                 >
                   {LEFT_FINGER_NAMES[fId]}
                 </span>
                 <span
-                  className="block truncate text-[10px] font-semibold"
-                  style={{ color: state === 'active' ? 'rgba(255,255,255,0.92)' : state === 'keep' ? '#b45309' : 'var(--faint)' }}
+                  className={`block truncate text-[11px] font-semibold ${state === 'keep' ? 'text-amber-600 dark:text-amber-300' : ''}`}
+                  style={{ color: state === 'active' ? 'rgba(255,255,255,0.92)' : state === 'keep' ? undefined : 'var(--faint)' }}
                 >
                   {label}
                 </span>
@@ -576,8 +576,8 @@ export interface RightHandDiagramProps {
   compact?: boolean
 }
 
-const RH_STRING_TOP = 64
-const RH_STRING_GAP = 16
+const RH_STRING_TOP = 34
+const RH_STRING_GAP = 17.2
 const rhStringY = (stringIdx: number) => RH_STRING_TOP + stringIdx * RH_STRING_GAP
 
 const RH_STRING_ROWS = [
@@ -646,8 +646,8 @@ export function RightHandDiagram({
   const pickDir = strokeDir ?? (highlight === 'm' ? 'up' : 'down')
 
   // Pluck badge anchor: directly above the soundhole centre on the target string.
-  const pluckBadgeX = 180
-  const pluckBadgeY = targetStringIdx !== null ? rhStringY(targetStringIdx) : 64
+  const pluckBadgeX = 200
+  const pluckBadgeY = targetStringIdx !== null ? rhStringY(targetStringIdx) : RH_STRING_TOP
 
   const strokeAnimClass =
     mode === 'strum'
@@ -692,16 +692,16 @@ export function RightHandDiagram({
     >
       <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
-          <span className="text-xs font-bold text-[var(--text)]">右手实时拨弦</span>
-          <span className="rounded-full bg-[rgb(var(--acc)/0.14)] px-2 py-0.5 text-[10px] font-bold text-[rgb(var(--acc))]">
+          <span className="text-sm font-bold text-[var(--text)]">右手实时拨弦</span>
+          <span className="rounded-full bg-[rgb(var(--acc)/0.14)] px-2.5 py-0.5 text-xs font-bold text-[rgb(var(--acc))]">
             {statusPill}
           </span>
         </div>
-        <span className="text-[10px] font-semibold text-[var(--faint)]">← 琴头 · 琴桥 →</span>
+        <span className="text-[11px] font-semibold text-[var(--faint)]">← 琴头 · 琴桥 →</span>
       </div>
 
       <svg
-        viewBox="0 0 380 188"
+        viewBox="0 0 420 154"
         className="mx-auto h-auto w-full select-none overflow-hidden rounded-lg"
         role="img"
         aria-label={`右手实时拨弦示意图：琴头在左、琴桥在右，上方6弦最粗、下方1弦最细，当前${statusPill}`}
@@ -715,14 +715,14 @@ export function RightHandDiagram({
         </defs>
 
         {/* Guitar body + acoustic soundhole rosette */}
-        <rect x={14} y={52} width={352} height={106} rx={12} fill="var(--fret-wood)" opacity={0.48} stroke="var(--border)" />
-        <circle cx={180} cy={105} r={48} fill={`url(#rh-hole-${uid})`} />
-        <circle cx={180} cy={105} r={46} fill="none" stroke="var(--border2)" strokeWidth={1.6} opacity={0.55} />
-        <circle cx={180} cy={105} r={41} fill="none" stroke="var(--border)" strokeWidth={0.9} strokeDasharray="3 3" opacity={0.45} />
+        <rect x={14} y={22} width={392} height={110} rx={12} fill="var(--fret-wood)" opacity={0.48} stroke="var(--border)" />
+        <circle cx={200} cy={77} r={47} fill={`url(#rh-hole-${uid})`} />
+        <circle cx={200} cy={77} r={45} fill="none" stroke="var(--border2)" strokeWidth={1.6} opacity={0.55} />
+        <circle cx={200} cy={77} r={40} fill="none" stroke="var(--border)" strokeWidth={0.9} strokeDasharray="3 3" opacity={0.45} />
 
         {/* Orientation strip */}
-        <text x={16} y={45} fontSize={9.5} fontWeight={700} fill="var(--muted)">← 琴头</text>
-        <text x={364} y={45} textAnchor="end" fontSize={9.5} fontWeight={700} fill="var(--muted)">琴桥 →</text>
+        <text x={14} y={14} fontSize={12} fontWeight={700} fill="var(--muted)">← 琴头</text>
+        <text x={406} y={14} textAnchor="end" fontSize={12} fontWeight={700} fill="var(--muted)">琴桥 →</text>
 
         {/* 6 Horizontal Vibrating Strings (top = 6E thickest .. bottom = 1e thinnest) */}
         {RH_STRING_ROWS.map((row) => {
@@ -735,9 +735,9 @@ export function RightHandDiagram({
                 className={isStrActive ? 'gx-string-vibrate' : undefined}
               >
                 <line
-                  x1={22}
+                  x1={24}
                   y1={y}
-                  x2={328}
+                  x2={364}
                   y2={y}
                   stroke={isStrActive ? activeColor : 'var(--string-metal)'}
                   strokeWidth={isStrActive ? row.width + 1.1 : row.width}
@@ -746,9 +746,9 @@ export function RightHandDiagram({
                 />
               </g>
               <text
-                x={336}
-                y={y + 3.5}
-                fontSize={9.5}
+                x={374}
+                y={y + 4}
+                fontSize={12}
                 fontWeight={isStrActive ? 800 : 600}
                 fill={isStrActive ? activeColor : 'var(--faint)'}
               >
@@ -767,24 +767,24 @@ export function RightHandDiagram({
             {strokeDir === 'up' ? (
               <>
                 <path
-                  d="M174 148 C156 128 156 110 172 96"
+                  d="M198 122 C180 98 180 82 196 66"
                   fill="none"
                   stroke="var(--acc-hex)"
                   strokeWidth={4}
                   strokeLinecap="round"
                 />
-                <polygon points="163,99 178,90 176,107" fill="var(--acc-hex)" />
+                <polygon points="188,72 202,60 202,88" fill="var(--acc-hex)" />
               </>
             ) : (
               <>
                 <path
-                  d="M168 58 C150 88 150 120 170 148"
+                  d="M196 32 C178 58 178 90 196 118"
                   fill="none"
                   stroke="var(--acc-hex)"
                   strokeWidth={4.5}
                   strokeLinecap="round"
                 />
-                <polygon points="160,142 176,154 176,136" fill="var(--acc-hex)" />
+                <polygon points="188,112 202,124 202,106" fill="var(--acc-hex)" />
               </>
             )}
           </g>
@@ -813,7 +813,7 @@ export function RightHandDiagram({
                   stroke="#fef3c7"
                   strokeWidth={1.4}
                 />
-                <text x={pluckBadgeX} y={pluckBadgeY - 2} textAnchor="middle" fontSize={11} fontWeight={900} fill="#ffffff">
+                <text x={pluckBadgeX} y={pluckBadgeY - 2} textAnchor="middle" fontSize={12} fontWeight={900} fill="#ffffff">
                   {pickDir === 'up' ? '↑' : '↓'}
                 </text>
               </g>
@@ -822,16 +822,16 @@ export function RightHandDiagram({
                 <circle
                   cx={pluckBadgeX}
                   cy={pluckBadgeY}
-                  r={11}
+                  r={11.5}
                   fill={RIGHT_FINGER_COLORS[highlight]}
                   stroke="#ffffff"
                   strokeWidth={1.8}
                 />
                 <text
                   x={pluckBadgeX}
-                  y={pluckBadgeY + 3.8}
+                  y={pluckBadgeY + 4}
                   textAnchor="middle"
-                  fontSize={11}
+                  fontSize={12}
                   fontWeight={800}
                   fill="#ffffff"
                 >
@@ -839,7 +839,7 @@ export function RightHandDiagram({
                 </text>
                 <text
                   x={pluckBadgeX}
-                  y={pluckBadgeY - 16}
+                  y={highlight === 'p' ? pluckBadgeY + 22 : pluckBadgeY - 16}
                   textAnchor="middle"
                   fontSize={13}
                   fontWeight={900}
@@ -853,7 +853,7 @@ export function RightHandDiagram({
         )}
 
         {/* Bottom legend inside SVG */}
-        <text x={16} y={176} fontSize={9} fill="var(--faint)">
+        <text x={14} y={148} fontSize={11} fill="var(--faint)">
           {mode === 'strum'
             ? strokeDir === 'up'
               ? '上扫：只扫高音 3–1 弦'
@@ -864,7 +864,7 @@ export function RightHandDiagram({
                 : '下拨：拨片由上往下拨弦'
               : '俯视实弹（上方6弦最粗 · 下方1弦最细）'}
         </text>
-        <text x={364} y={176} textAnchor="end" fontSize={9} fontWeight={600} fill="var(--muted)">
+        <text x={406} y={148} textAnchor="end" fontSize={11} fontWeight={600} fill="var(--muted)">
           p 6/5/4 · i 3 · m 2 · a 1
         </text>
       </svg>
@@ -887,20 +887,20 @@ export function RightHandDiagram({
                 }}
               >
                 <span
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-extrabold text-white"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white"
                   style={{ backgroundColor: isAct ? 'rgba(255,255,255,0.28)' : color, opacity: isAct ? 1 : 0.45 }}
                 >
                   {meta.id}
                 </span>
                 <span className="min-w-0 leading-tight">
                   <span
-                    className="block truncate text-[11px] font-bold"
+                    className="block truncate text-xs font-bold"
                     style={{ color: isAct ? '#ffffff' : 'var(--text)' }}
                   >
                     {meta.name}
                   </span>
                   <span
-                    className="block truncate text-[10px] font-semibold"
+                    className="block truncate text-[11px] font-semibold"
                     style={{ color: isAct ? 'rgba(255,255,255,0.92)' : 'var(--faint)' }}
                   >
                     {isAct ? (targetStringIdx !== null ? `${6 - targetStringIdx}弦发力` : '发力') : meta.scope}
@@ -913,7 +913,7 @@ export function RightHandDiagram({
       ) : (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5" aria-label="右手拨弦动作状态">
           <span
-            className="rounded-full px-3 py-1 text-[11px] font-extrabold text-white"
+            className="rounded-full px-3 py-1 text-xs font-extrabold text-white"
             style={{ backgroundColor: 'var(--acc-hex)' }}
           >
             {mode === 'strum'
@@ -924,7 +924,7 @@ export function RightHandDiagram({
                 ? '↑ 上拨'
                 : '↓ 下拨'}
           </span>
-          <span className="text-[11px] font-semibold text-[var(--muted)]">
+          <span className="text-xs font-semibold text-[var(--muted)]">
             {mode === 'strum'
               ? strokeDir === 'up'
                 ? '由下往上扫，只带高音弦'
@@ -1021,7 +1021,7 @@ export function HandGuideStrip({
   compact = false,
 }: HandGuideStripProps) {
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+    <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
       <LeftHandDiagram
         activeFingers={activeLeftFingers ?? undefined}
         highlightFinger={highlightLeftFinger ?? null}
