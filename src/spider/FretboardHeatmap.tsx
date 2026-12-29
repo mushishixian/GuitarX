@@ -96,23 +96,23 @@ export default function FretboardHeatmap({
   if (isFullNeck) {
     const allFrets = Array.from({ length: 12 }, (_, i) => i + 1)
     return (
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/35 p-3">
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/35 p-4 sm:p-5">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h4 className="text-xs font-semibold text-[var(--text)]">指板薄弱区热力图（全指板 1弦→6弦 × 1–12品）</h4>
-            <p className="text-[11px] text-[var(--faint)]">一眼定位哪根弦、哪个品格容易打品、串弦或闷音</p>
+            <h4 className="text-sm font-bold text-[var(--text)] sm:text-base">指板薄弱区热力图（全指板 1弦→6弦 × 1–12品）</h4>
+            <p className="mt-0.5 text-xs leading-relaxed text-[var(--faint)] sm:text-sm">一眼定位哪根弦、哪个品格容易打品、串弦或闷音</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--faint)]">
-            <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-emerald-500/70" />干净</span>
-            <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-amber-500/80" />打品/串弦</span>
-            <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-orange-500/80" />闷音</span>
-            <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-red-500/80" />错音/漏弹</span>
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-[var(--faint)]">
+            <span className="inline-flex items-center gap-1"><span className="size-2.5 rounded-sm bg-emerald-500/70" />干净</span>
+            <span className="inline-flex items-center gap-1"><span className="size-2.5 rounded-sm bg-amber-500/80" />打品/串弦</span>
+            <span className="inline-flex items-center gap-1"><span className="size-2.5 rounded-sm bg-orange-500/80" />闷音</span>
+            <span className="inline-flex items-center gap-1"><span className="size-2.5 rounded-sm bg-red-500/80" />错音/漏弹</span>
           </div>
         </div>
 
         <div className="overflow-x-auto">
-          <div className="min-w-[820px] space-y-1.5">
-            <div className="grid grid-cols-[64px_repeat(12,minmax(44px,1fr))_118px] items-center gap-1.5 px-1 text-[11px] font-medium text-[var(--faint)]">
+          <div className="min-w-[960px] space-y-2">
+            <div className="grid grid-cols-[72px_repeat(12,minmax(52px,1fr))_150px] items-center gap-2 px-1.5 text-xs font-semibold text-[var(--faint)]">
               <span>琴弦</span>
               {allFrets.map((f) => (
                 <span key={f} className="text-center tabular-nums">{f}品</span>
@@ -126,13 +126,13 @@ export default function FretboardHeatmap({
               return (
                 <div
                   key={sIdx}
-                  className={`grid grid-cols-[64px_repeat(12,minmax(44px,1fr))_118px] items-center gap-1.5 ${
+                  className={`grid grid-cols-[72px_repeat(12,minmax(52px,1fr))_150px] items-center gap-2 ${
                     hasString ? '' : 'opacity-45'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2 py-1.5 text-xs font-bold">
+                  <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2.5 py-2.5 text-sm font-bold">
                     <span>{6 - sIdx}弦</span>
-                    <span className="text-[10px] font-normal text-[var(--faint)]">{STRING_TAG[sIdx]}</span>
+                    <span className="text-xs font-normal text-[var(--faint)]">{STRING_TAG[sIdx]}</span>
                   </div>
 
                   {allFrets.map((fret) => {
@@ -154,34 +154,34 @@ export default function FretboardHeatmap({
                       <div
                         key={fret}
                         title={tooltip}
-                        className={`flex flex-col items-center justify-center rounded-lg border px-1 py-1 text-center transition-colors ${st.cls}`}
+                        className={`flex flex-col items-center justify-center rounded-lg border px-1.5 py-2 text-center transition-colors sm:py-2.5 ${st.cls}`}
                       >
-                        <span className="text-[10px] font-bold leading-tight">{st.label}</span>
-                        <span className="mt-0.5 text-[9px] leading-tight opacity-85 tabular-nums">{st.sub}</span>
+                        <span className="text-xs font-bold leading-tight">{st.label}</span>
+                        <span className="mt-1 text-[11px] leading-tight opacity-85 tabular-nums">{st.sub}</span>
                       </div>
                     )
                   })}
 
-                  <div className="flex items-center justify-end gap-1.5">
+                  <div className="flex items-center justify-end gap-2">
                     {stat ? (
                       <>
-                        <span className={`rounded-md px-1.5 py-1 text-[11px] font-bold tabular-nums ${stringScoreBadge(stat.score)}`}>
+                        <span className={`rounded-md px-2.5 py-1.5 text-xs font-bold tabular-nums ${stringScoreBadge(stat.score)}`}>
                           {stat.score}分
                         </span>
                         {onDrillString && (
                           <button
                             type="button"
                             onClick={() => onDrillString(sIdx)}
-                            className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--muted)] hover:border-[rgb(var(--acc)/0.6)] hover:text-[rgb(var(--acc))]"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--panel)] px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:border-[rgb(var(--acc)/0.6)] hover:text-[rgb(var(--acc))]"
                             title={`单独循环强化 ${6 - sIdx}弦`}
                           >
-                            <Crosshair className="size-3" aria-hidden />
+                            <Crosshair className="size-3.5" aria-hidden />
                             单练
                           </button>
                         )}
                       </>
                     ) : (
-                      <span className="text-[10px] text-[var(--ghost)]">未测</span>
+                      <span className="text-xs text-[var(--ghost)]">未测</span>
                     )}
                   </div>
                 </div>
@@ -194,24 +194,24 @@ export default function FretboardHeatmap({
   }
 
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/35 p-3">
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/35 p-4 sm:p-5">
+      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h4 className="text-xs font-semibold text-[var(--text)]">指板薄弱区热力图（1弦→6弦 × 1–4指）</h4>
-          <p className="text-[11px] text-[var(--faint)]">一眼定位哪根弦、哪个品格容易打品、串弦或闷音</p>
+          <h4 className="text-sm font-bold text-[var(--text)] sm:text-base">指板薄弱区热力图（1弦→6弦 × 1–4指）</h4>
+          <p className="mt-0.5 text-xs leading-relaxed text-[var(--faint)] sm:text-sm">一眼定位哪根弦、哪个品格容易打品、串弦或闷音</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--faint)]">
-          <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-emerald-500/70" />干净</span>
-          <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-amber-500/80" />打品/串弦</span>
-          <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-orange-500/80" />闷音</span>
-          <span className="inline-flex items-center gap-1"><span className="size-2 rounded-sm bg-red-500/80" />错音/漏弹</span>
+        <div className="flex flex-wrap items-center gap-2.5 text-xs text-[var(--faint)]">
+          <span className="inline-flex items-center gap-1"><span className="size-2.5 rounded-sm bg-emerald-500/70" />干净</span>
+          <span className="inline-flex items-center gap-1"><span className="size-2.5 rounded-sm bg-amber-500/80" />打品/串弦</span>
+          <span className="inline-flex items-center gap-1"><span className="size-2.5 rounded-sm bg-orange-500/80" />闷音</span>
+          <span className="inline-flex items-center gap-1"><span className="size-2.5 rounded-sm bg-red-500/80" />错音/漏弹</span>
         </div>
       </div>
 
       <div className="overflow-x-auto">
-        <div className="min-w-[440px] space-y-1.5">
+        <div className="min-w-[560px] space-y-2">
           {/* Header row */}
-          <div className="grid grid-cols-[64px_repeat(4,minmax(0,1fr))_118px] items-center gap-1.5 px-1 text-[11px] font-medium text-[var(--faint)]">
+          <div className="grid grid-cols-[72px_repeat(4,minmax(0,1fr))_150px] items-center gap-2 px-1.5 text-xs font-semibold text-[var(--faint)]">
             <span>琴弦</span>
             {FINGERS.map((f, idx) => (
               <span key={f} className="text-center tabular-nums">
@@ -228,13 +228,13 @@ export default function FretboardHeatmap({
             return (
               <div
                 key={sIdx}
-                className={`grid grid-cols-[64px_repeat(4,minmax(0,1fr))_118px] items-center gap-1.5 ${
+                className={`grid grid-cols-[72px_repeat(4,minmax(0,1fr))_150px] items-center gap-2 ${
                   hasString ? '' : 'opacity-45'
                 }`}
               >
-                <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2 py-2 text-xs font-bold">
+                <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2.5 py-2.5 text-sm font-bold">
                   <span>{6 - sIdx}弦</span>
-                  <span className="text-[10px] font-normal text-[var(--faint)]">{STRING_TAG[sIdx]}</span>
+                  <span className="text-xs font-normal text-[var(--faint)]">{STRING_TAG[sIdx]}</span>
                 </div>
 
                 {FINGERS.map((f) => {
@@ -256,34 +256,34 @@ export default function FretboardHeatmap({
                     <div
                       key={f}
                       title={tooltip}
-                      className={`flex flex-col items-center justify-center rounded-lg border px-1.5 py-1.5 text-center transition-colors ${st.cls}`}
+                      className={`flex flex-col items-center justify-center rounded-lg border px-2 py-3 text-center transition-colors sm:py-3.5 ${st.cls}`}
                     >
-                      <span className="text-[11px] font-bold leading-tight">{st.label}</span>
-                      <span className="mt-0.5 text-[10px] leading-tight opacity-85 tabular-nums">{st.sub}</span>
+                      <span className="text-xs font-bold leading-tight sm:text-sm">{st.label}</span>
+                      <span className="mt-1 text-[11px] leading-tight opacity-85 tabular-nums sm:text-xs">{st.sub}</span>
                     </div>
                   )
                 })}
 
-                <div className="flex items-center justify-end gap-1.5">
+                <div className="flex items-center justify-end gap-2">
                   {stat ? (
                     <>
-                      <span className={`rounded-md px-1.5 py-1 text-[11px] font-bold tabular-nums ${stringScoreBadge(stat.score)}`}>
+                      <span className={`rounded-md px-2.5 py-1.5 text-xs font-bold tabular-nums ${stringScoreBadge(stat.score)}`}>
                         {stat.score}分
                       </span>
                       {onDrillString && (
                         <button
                           type="button"
                           onClick={() => onDrillString(sIdx)}
-                          className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--muted)] hover:border-[rgb(var(--acc)/0.6)] hover:text-[rgb(var(--acc))]"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--panel)] px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:border-[rgb(var(--acc)/0.6)] hover:text-[rgb(var(--acc))]"
                           title={`单独循环强化 ${6 - sIdx}弦`}
                         >
-                          <Crosshair className="size-3" aria-hidden />
+                          <Crosshair className="size-3.5" aria-hidden />
                           单练
                         </button>
                       )}
                     </>
                   ) : (
-                    <span className="text-[10px] text-[var(--ghost)]">未测</span>
+                    <span className="text-xs text-[var(--ghost)]">未测</span>
                   )}
                 </div>
               </div>

@@ -1,5 +1,6 @@
 import type { Lesson } from '@/beginner/lessons'
 import type { AiProviderId, AiQaRecord, AiSettings } from '@/db/aiDb'
+import { isTauriRuntime, tauriInvoke } from '@/db/runtime'
 
 export interface AiProviderPreset {
   id: AiProviderId
@@ -251,6 +252,36 @@ export async function askGuitarAi(params: {
     ...recentHistory,
     { role: 'user', content: question.trim() },
   ]
+
+  // Tauri desktop: forward through Rust (ureq) to avoid browser CORS.
+  if (isTauriRuntime()) {
+    try {
+      const data = await tauriInvoke<{ answer: string; model?: string; provider?: string }>(
+        'ai_chat',
+        {
+          input: {
+            provider: settings.provider,
+            apiKey: settings.apiKey,
+            baseUrl: settings.baseUrl,
+            model: settings.model,
+            systemPrompt,
+            messages,
+          },
+        },
+      )
+      if (data?.answer) {
+        return {
+          answer: data.answer,
+          model: data.model ?? settings.model,
+          provider: data.provider ?? settings.provider,
+        }
+      }
+      throw new Error('AI 未返回有效内容')
+    } catch (err) {
+      // Rust command unavailable/failed: fall through to /api/ai/chat + direct browser.
+      console.warn('[ai/client] Tauri ai_chat 失败，回退到 HTTP/direct', err)
+    }
+  }
 
   try {
     const resp = await fetch('/api/ai/chat', {

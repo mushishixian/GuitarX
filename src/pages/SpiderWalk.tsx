@@ -82,10 +82,24 @@ import {
 import {
   appendSpiderRun,
   clearSpiderHistory,
+  loadLatestSpiderReport,
   loadSpiderHistory,
   loadSpiderPrefs,
+  loadSpiderReport,
+  loadSpiderReportIds,
   saveSpiderPrefs,
+  saveSpiderReport,
 } from '@/spider/storage'
+import {
+  clearSpiderRuns,
+  getLatestSpiderReport,
+  getSpiderReport,
+  importLegacySpiderRuns,
+  listSpiderRuns,
+  readLegacySpiderItems,
+  saveSpiderRunWithReport,
+  SPIDER_MIGRATED_KEY,
+} from '@/db/spiderDb'
 
 const PASS_CENTS = 35
 const START_FRETS = [1, 3, 5, 7, 9] as const
@@ -227,7 +241,15 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
   const [demoIdxs, setDemoIdxs] = useState<number[]>([])
   const [demoPlaying, setDemoPlaying] = useState(false)
   const [feedback, setFeedback] = useState<InlineFeedback | null>(null)
-  const [latestReport, setLatestReport] = useState<EvalReport | null>(null)
+  const [latestReport, setLatestReport] = useState<EvalReport | null>(
+    () => loadLatestSpiderReport(loadSpiderHistory())?.report ?? null,
+  )
+  const [selectedReportRecord, setSelectedReportRecord] = useState<SpiderRunRecord | null>(
+    () => loadLatestSpiderReport(loadSpiderHistory())?.record ?? null,
+  )
+  const [savedReportIds, setSavedReportIds] = useState<Set<string>>(
+    () => new Set(loadSpiderReportIds()),
+  )
   const [modalOpen, setModalOpen] = useState(false)
   const [history, setHistory] = useState<SpiderRunRecord[]>(loadSpiderHistory)
 
@@ -340,6 +362,48 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
       guideExpanded,
     })
   }, [pattern, startFret, subdivision, bpm, stringScope, dailyGoal, fullNeck, guideExpanded])
+
+  // Load full history + latest report from SQLite (Rust in Tauri, Vite SQLite
+  // in browser dev), migrating any legacy localStorage records exactly once.
+  // Initial state above already seeded from localStorage synchronously, so
+  // this only replaces state when the DB actually holds rows.
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        if (localStorage.getItem(SPIDER_MIGRATED_KEY) !== '1') {
+          const legacy = readLegacySpiderItems()
+          if (legacy.length > 0) {
+            await importLegacySpiderRuns(legacy)
+          }
+          // Nothing (left) to migrate: imported above, or DB is the source
+          // of truth now. Keep legacy keys untouched as a backup.
+          localStorage.setItem(SPIDER_MIGRATED_KEY, '1')
+        }
+      } catch (err) {
+        console.warn('[SpiderWalk] legacy 爬格子记录迁移失败，保留 localStorage', err)
+      }
+      try {
+        const listed = await listSpiderRuns()
+        if (cancelled) return
+        if (listed.runs.length > 0) {
+          setHistory(listed.runs)
+          setSavedReportIds(new Set(listed.reportIds))
+        }
+
+        const latest = await getLatestSpiderReport()
+        if (cancelled || !latest?.report) return
+        setLatestReport(latest.report)
+        setSelectedReportRecord(latest.record)
+        setSavedReportIds((prev) => new Set([...prev, latest.record.id]))
+      } catch (err) {
+        console.warn('[SpiderWalk] 从 SQLite 加载爬格子历史失败，使用 localStorage 种子', err)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Live refs
   const aliveRef = useRef(true)
@@ -545,7 +609,24 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
     const res = evaluateFreeSpiderCrawl(events, { targetBpm: bpmRef.current })
     setLatestReport(res)
     const runRec = reportToRunRecord(res, configRef.current)
-    setHistory(appendSpiderRun(runRec))
+    const nextHistory = appendSpiderRun(runRec)
+    setHistory((prev) => {
+      const base = prev.length >= nextHistory.length ? prev : nextHistory
+      return base.some((r) => r.id === runRec.id) ? base : [...base, runRec]
+    })
+    saveSpiderReport(runRec.id, res, nextHistory.map((h) => h.id))
+    setSavedReportIds(new Set(loadSpiderReportIds()))
+    // Persist to SQLite (Rust/Vite) immediately; localStorage above is the backup.
+    void saveSpiderRunWithReport(runRec, res)
+      .then((saved) => {
+        if (saved.backend !== 'localstorage') {
+          setSavedReportIds((prev) => new Set([...prev, runRec.id]))
+        }
+      })
+      .catch((err) => {
+        console.warn('[SpiderWalk] 保存本轮到 SQLite 失败，已保留 localStorage 备份', err)
+      })
+    setSelectedReportRecord(runRec)
     setModalOpen(true)
     const sm = res.metrics.kind === 'spider' ? res.metrics : null
     const noiseCount = (sm?.buzzCount ?? 0) + (sm?.bleedCount ?? 0) + res.mutedNotes
@@ -584,7 +665,24 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
 
     setLatestReport(res)
     const runRec = reportToRunRecord(res, cfg)
-    setHistory(appendSpiderRun(runRec))
+    const nextHistory = appendSpiderRun(runRec)
+    setHistory((prev) => {
+      const base = prev.length >= nextHistory.length ? prev : nextHistory
+      return base.some((r) => r.id === runRec.id) ? base : [...base, runRec]
+    })
+    saveSpiderReport(runRec.id, res, nextHistory.map((h) => h.id))
+    setSavedReportIds(new Set(loadSpiderReportIds()))
+    setSelectedReportRecord(runRec)
+    // Persist to SQLite (Rust/Vite) immediately; localStorage above is the backup.
+    void saveSpiderRunWithReport(runRec, res)
+      .then((saved) => {
+        if (saved.backend !== 'localstorage') {
+          setSavedReportIds((prev) => new Set([...prev, runRec.id]))
+        }
+      })
+      .catch((err) => {
+        console.warn('[SpiderWalk] 保存本轮到 SQLite 失败，已保留 localStorage 备份', err)
+      })
 
     const sm = res.metrics.kind === 'spider' ? res.metrics : null
     const noiseCount = (sm?.buzzCount ?? 0) + (sm?.bleedCount ?? 0)
@@ -1461,6 +1559,37 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
           ? 'border-red-500/50'
           : 'border-[var(--border2)]'
 
+  const reportPanelConfig = {
+    pattern: selectedReportRecord?.pattern ?? pattern,
+    startFret: selectedReportRecord?.startFret ?? startFret,
+    bpm: selectedReportRecord?.bpm ?? bpm,
+    fullNeck: selectedReportRecord
+      ? latestReport?.mode === 'free' || Boolean(selectedReportRecord.fullNeck)
+      : latestReport?.mode === 'free'
+        ? true
+        : fullNeck,
+  }
+
+  const openSavedReport = (record: SpiderRunRecord) => {
+    void (async () => {
+      try {
+        const report = (await getSpiderReport(record.id)) ?? loadSpiderReport(record.id)
+        if (!report) return
+        setLatestReport(report)
+        setSelectedReportRecord(record)
+        setSavedReportIds((prev) => new Set([...prev, record.id]))
+        setModalOpen(true)
+      } catch (err) {
+        console.warn('[SpiderWalk] 从 SQLite 读取报告失败，回退 localStorage', err)
+        const report = loadSpiderReport(record.id)
+        if (!report) return
+        setLatestReport(report)
+        setSelectedReportRecord(record)
+        setModalOpen(true)
+      }
+    })()
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* 1. Top Context Bar */}
@@ -2081,8 +2210,13 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                     type="button"
                     onClick={() => {
                       clearSpiderHistory()
+                      void clearSpiderRuns().catch((err) => {
+                        console.warn('[SpiderWalk] 清空 SQLite 爬格子记录失败', err)
+                      })
                       setHistory([])
                       setLatestReport(null)
+                      setSavedReportIds(new Set())
+                      setSelectedReportRecord(null)
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--faint)] hover:bg-[var(--sunken)] hover:text-red-500"
                   >
@@ -2255,7 +2389,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
               <SpiderReportPanel
                 inline
                 report={latestReport}
-                config={{ pattern, startFret, bpm, fullNeck: latestReport.mode === 'free' ? true : fullNeck }}
+                config={reportPanelConfig}
                 history={history}
                 onRetry={() => void startSession(latestReport.mode)}
                 onAdjustBpm={(delta) => handleBpmChange(bpm + delta)}
@@ -2272,7 +2406,7 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
               <section className="rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-4 sm:p-5">
                 <h2 className="mb-3 text-base font-bold">最近练习记录</h2>
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[600px] text-left text-xs">
+                  <table className="w-full min-w-[680px] text-left text-xs">
                     <thead>
                       <tr className="border-b border-[var(--border)] text-[11px] text-[var(--faint)]">
                         <th className="py-2 pr-3 font-medium">日期</th>
@@ -2280,14 +2414,25 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                         <th className="py-2 pr-3 font-medium">速度</th>
                         <th className="py-2 pr-3 font-medium">评分</th>
                         <th className="py-2 pr-3 font-medium">打品 / 串弦 / 闷音</th>
-                        <th className="py-2 font-medium">干净率</th>
+                        <th className="py-2 pr-3 font-medium">干净率</th>
+                        <th className="py-2 font-medium">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border)]/70">
                       {[...history].reverse().slice(0, 20).map((r) => {
                         const pLabel = SPIDER_PATTERNS.find((p) => p.id === r.pattern)?.shortLabel ?? r.pattern
+                        const hasReport = savedReportIds.has(r.id)
                         return (
-                          <tr key={r.id} className="hover:bg-[var(--sunken)]/40">
+                          <tr
+                            key={r.id}
+                            onClick={hasReport ? () => openSavedReport(r) : undefined}
+                            title={hasReport ? '点击查看本轮完整报告' : undefined}
+                            className={
+                              hasReport
+                                ? 'cursor-pointer hover:bg-[rgb(var(--acc)/0.08)]'
+                                : 'hover:bg-[var(--sunken)]/40'
+                            }
+                          >
                             <td className="py-2 pr-3 tabular-nums text-[var(--faint)]">{r.dateKey}</td>
                             <td className="py-2 pr-3 font-medium">
                               {pLabel} · {r.fullNeck ? '全品 1–12' : `${r.startFret}品`}
@@ -2302,10 +2447,26 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
                             <td className="py-2 pr-3 tabular-nums">
                               {r.buzzCount} / {r.bleedCount} / {r.mutedCount}
                             </td>
-                            <td className="py-2 tabular-nums">
+                            <td className="py-2 pr-3 tabular-nums">
                               <span className={r.cleanNoteRate >= 0.85 ? 'font-semibold text-emerald-500' : 'font-semibold text-amber-500'}>
                                 {Math.round(r.cleanNoteRate * 100)}%
                               </span>
+                            </td>
+                            <td className="py-2">
+                              {hasReport ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    openSavedReport(r)
+                                  }}
+                                  className="rounded-lg border border-[rgb(var(--acc)/0.5)] bg-[rgb(var(--acc)/0.12)] px-2.5 py-1 text-[11px] font-semibold text-[rgb(var(--acc))] transition-colors hover:bg-[rgb(var(--acc)/0.22)]"
+                                >
+                                  查看报告
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-[var(--faint)]">仅摘要</span>
+                              )}
                             </td>
                           </tr>
                         )
@@ -2531,10 +2692,10 @@ export default function SpiderWalkPage({ onOpenSettings }: { onOpenSettings?: ()
             onClick={() => setModalOpen(false)}
             className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
           />
-          <div className="relative z-10 max-h-[90vh] w-full max-w-4xl overflow-y-auto p-1">
+          <div className="relative z-10 max-h-[94vh] w-[min(96vw,1360px)] overflow-y-auto p-2">
             <SpiderReportPanel
               report={latestReport}
-              config={{ pattern, startFret, bpm, fullNeck: latestReport.mode === 'free' ? true : fullNeck }}
+              config={reportPanelConfig}
               history={history}
               onRetry={() => void startSession(latestReport.mode)}
               onAdjustBpm={(delta) => handleBpmChange(bpm + delta)}

@@ -29,6 +29,7 @@ export default function ArrangerPage() {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const apiRef = useRef<AlphaTabApiLike | null>(null)
   const [playing, setPlaying] = useState(false)
+  const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -55,6 +56,7 @@ export default function ArrangerPage() {
       }) as unknown as AlphaTabApiLike
       api = created
       apiRef.current = api
+      setReady(true)
       created.error.on((e: unknown) =>
         setError(e instanceof Error ? e.message : String(e)),
       )
@@ -69,6 +71,7 @@ export default function ArrangerPage() {
       destroyed = true
       api?.destroy()
       apiRef.current = null
+      setReady(false)
     }
   }, [])
 
@@ -100,7 +103,7 @@ export default function ArrangerPage() {
               <button
                 type="button"
                 onClick={togglePlay}
-                disabled={!apiRef.current && !playing}
+                disabled={!ready && !playing}
                 className="flex items-center gap-1.5 rounded-lg bg-[rgb(var(--acc))] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[rgb(var(--acc))] disabled:opacity-50"
               >
                 {playing ? (

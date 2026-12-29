@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Cable, Play, RefreshCw, Square } from 'lucide-react'
 
 import {
@@ -8,6 +8,13 @@ import {
   type GuitarInputHandle,
 } from '@/audio/input'
 import { detectPitch, type PitchResult } from '@/audio/pitch'
+import {
+  clearDefaultInputDevice,
+  formatMissingDefaultMicError,
+  loadAudioPrefs,
+  saveAudioPref,
+  saveDefaultInputDevice,
+} from '@/beginner/storage'
 import AppSelect from '@/components/AppSelect'
 
 const OPEN_STRINGS = [
@@ -94,8 +101,11 @@ function PitchGauge({ pitch }: { pitch: PitchResult | null }) {
 }
 
 export default function AudioDebugPage() {
+  const prefs = useMemo(() => loadAudioPrefs(), [])
   const [devices, setDevices] = useState<AudioInputDevice[]>([])
-  const [selectedId, setSelectedId] = useState('')
+  const [selectedId, setSelectedId] = useState(prefs.defaultDeviceId || prefs.deviceId)
+  const [defaultDeviceId, setDefaultDeviceId] = useState(prefs.defaultDeviceId)
+  const [defaultDeviceLabel, setDefaultDeviceLabel] = useState(prefs.defaultDeviceLabel)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [level, setLevel] = useState<Level | null>(null)
@@ -103,6 +113,7 @@ export default function AudioDebugPage() {
   const [sensitivity, setSensitivity] = useState(75)
   const [trackInfo, setTrackInfo] = useState<string | null>(null)
 
+  const captureGenRef = useRef(0)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const specRef = useRef<HTMLCanvasElement | null>(null)
   const meterBarRef = useRef<HTMLDivElement | null>(null)
@@ -146,6 +157,7 @@ export default function AudioDebugPage() {
   }, [refreshDevices])
 
   const stopCapture = useCallback(() => {
+    captureGenRef.current++
     cancelAnimationFrame(rafRef.current)
     handleRef.current?.stop()
     handleRef.current = null
@@ -162,14 +174,28 @@ export default function AudioDebugPage() {
     }
   }, [])
 
-  const startCapture = useCallback(async () => {
+  const startCapture = useCallback(async (devOverride?: string) => {
     setError(null)
     stopCapture()
+    const gen = captureGenRef.current
+    const targetDev = devOverride !== undefined ? devOverride : (selectedId || defaultDeviceId)
     let handle: GuitarInputHandle
     try {
-      handle = await startGuitarInput(selectedId || undefined)
+      handle = await startGuitarInput(targetDev || undefined)
     } catch (e) {
+      if (gen !== captureGenRef.current) return
+      const gone =
+        e instanceof DOMException &&
+        (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')
+      if (gone && defaultDeviceId && targetDev === defaultDeviceId) {
+        setError(formatMissingDefaultMicError(defaultDeviceLabel))
+        return
+      }
       setError(formatError(e))
+      return
+    }
+    if (gen !== captureGenRef.current) {
+      handle.stop()
       return
     }
     handleRef.current = handle
@@ -180,7 +206,14 @@ export default function AudioDebugPage() {
     setTrackInfo(
       `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · 设备 ${track?.label || '未知'} · ctx ${handle.context.state}`,
     )
-    if (settings?.deviceId) setSelectedId(settings.deviceId)
+    if (settings?.deviceId) {
+      setSelectedId(settings.deviceId)
+      saveAudioPref('device', settings.deviceId)
+    }
+    if (targetDev && targetDev === defaultDeviceId && track?.label && track.label !== defaultDeviceLabel) {
+      setDefaultDeviceLabel(track.label)
+      saveDefaultInputDevice(defaultDeviceId, track.label)
+    }
     // 拿到权限后标签才会变成真实设备名，重新枚举刷新下拉显示。
     void refreshDevices()
 
@@ -315,12 +348,23 @@ export default function AudioDebugPage() {
       }
     }
     rafRef.current = requestAnimationFrame(draw)
-  }, [selectedId, refreshDevices, stopCapture])
+  }, [selectedId, defaultDeviceId, defaultDeviceLabel, refreshDevices, stopCapture])
 
   const nearestString = pitch
     ? (OPEN_STRINGS.find((s) => s.midi === pitch.midi)?.label ?? '—（非空弦音）')
     : '—'
   const clipped = (level?.peak ?? 0) > 0.99
+  const defaultDeviceMissing = Boolean(
+    defaultDeviceId && !devices.some((d) => d.deviceId === defaultDeviceId),
+  )
+  const selectedDeviceIdx = devices.findIndex((d) => d.deviceId === selectedId)
+  const selectedDeviceLabel = selectedId
+    ? selectedDeviceIdx >= 0
+      ? devices[selectedDeviceIdx]?.label || `音频输入 ${selectedDeviceIdx + 1}`
+      : selectedId === defaultDeviceId
+        ? defaultDeviceLabel || '默认麦克风'
+        : '音频输入'
+    : ''
 
   return (
     <>
@@ -352,17 +396,77 @@ export default function AudioDebugPage() {
                 value={selectedId}
                 options={[
                   { value: '', label: '默认音频输入设备' },
+                  ...(defaultDeviceMissing
+                    ? [
+                        {
+                          value: defaultDeviceId,
+                          label: `${defaultDeviceLabel || '默认麦克风'}（未连接）`,
+                          description: '已设为固定默认麦克风',
+                          disabled: false,
+                        },
+                      ]
+                    : []),
                   ...devices.map((d, i) => ({
                     value: d.deviceId,
                     label: d.label || `音频输入 ${i + 1}`,
+                    description:
+                      d.deviceId === defaultDeviceId ? '已设为固定默认麦克风' : undefined,
                   })),
                 ]}
                 disabled={running}
-                onChange={(v) => setSelectedId(v)}
+                onChange={(v) => {
+                  setSelectedId(v)
+                  saveAudioPref('device', v)
+                }}
                 ariaLabel="音频输入设备"
                 size="md"
                 className="min-w-56 flex-1"
               />
+              {selectedId && selectedId !== defaultDeviceId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDefaultDeviceId(selectedId)
+                    setDefaultDeviceLabel(selectedDeviceLabel)
+                    saveDefaultInputDevice(selectedId, selectedDeviceLabel)
+                  }}
+                  title="将当前麦克风设为固定默认麦克风（之后找不到会直接报错，不会静默回退）"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--panel)] px-3 py-2 text-sm hover:border-[rgb(var(--acc)/0.6)] hover:text-[rgb(var(--acc))]"
+                >
+                  设为默认
+                </button>
+              )}
+              {selectedId && selectedId === defaultDeviceId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDefaultDeviceId('')
+                    setDefaultDeviceLabel('')
+                    clearDefaultInputDevice()
+                  }}
+                  title="点击取消固定默认麦克风"
+                  className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm font-medium text-emerald-600 dark:text-emerald-300"
+                >
+                  已设为默认 ×
+                </button>
+              )}
+              {!selectedId && defaultDeviceId && (
+                <>
+                  <span className="text-xs text-[var(--faint)]">默认未启用</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDefaultDeviceId('')
+                      setDefaultDeviceLabel('')
+                      clearDefaultInputDevice()
+                    }}
+                    title="取消已固定的默认麦克风"
+                    className="rounded-lg border border-[var(--border)] bg-[var(--panel)] px-3 py-2 text-sm text-[var(--muted)] hover:text-red-500"
+                  >
+                    取消默认
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => void refreshDevices()}
@@ -391,6 +495,16 @@ export default function AudioDebugPage() {
                 </button>
               )}
             </div>
+            {defaultDeviceId && (
+              <p className="mt-2 text-xs text-[var(--faint)]">
+                固定默认麦克风：{defaultDeviceLabel || '默认麦克风'}
+                {defaultDeviceMissing ? '（未连接，启动时将直接报错）' : ''}
+                {selectedId && selectedId !== defaultDeviceId
+                  ? ' · 当前临时使用其他设备，不会覆盖默认'
+                  : ''}
+                。找不到时不会静默回退到系统默认。
+              </p>
+            )}
             {trackInfo && running && (
               <p className="mt-2 text-xs text-[var(--faint)]">{trackInfo}</p>
             )}

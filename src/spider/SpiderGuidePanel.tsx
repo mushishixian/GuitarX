@@ -80,6 +80,30 @@ export default function SpiderGuidePanel({
             <span>{tipText}</span>
           </div>
 
+          {/* Free Crawl Mode */}
+          <div className="rounded-xl border border-[rgb(var(--acc)/0.35)] bg-[rgb(var(--acc)/0.06)] p-3">
+            <h3 className="text-xs font-bold text-[var(--text)]">自由爬模式怎么用</h3>
+            <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--muted)]">
+              <li>
+                <strong className="font-semibold text-[var(--text)]">什么时候用：</strong>
+                适合热身或全品 1–12 随心所欲爬格子，不锁固定顺序、不强制跟拍点。
+              </li>
+              <li>
+                <strong className="font-semibold text-[var(--text)]">怎么看反馈：</strong>
+                顶部实时显示推断的弦品、音准偏差{' '}
+                <span className="font-semibold text-emerald-600 dark:text-emerald-300">±Xc（≤10c 绿</span>
+                {' / '}
+                <span className="font-semibold text-amber-600 dark:text-amber-300">≤25c 黄</span>
+                {' / '}
+                <span className="font-semibold text-orange-600 dark:text-orange-300">&gt;25c 红）</span> 与实测 ~BPM；指板实时标出干净（绿）/ 打品·串弦（黄）/ 闷音（橙红）。
+              </li>
+              <li>
+                <strong className="font-semibold text-[var(--text)]">准确度提示：</strong>
+                系统已用低音防八度跳音 + 全局轨迹优化（Viterbi）来推断等音异弦；如要 100% 精准锁定某格打品死角，切回固定 4 品把位或「跟弹体检 / 稳拍评估」即可。
+              </li>
+            </ul>
+          </div>
+
           {/* Section 1 */}
           <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/55 p-3">
             <h3 className="text-xs font-bold text-[rgb(var(--acc))]">
@@ -153,6 +177,9 @@ export default function SpiderGuidePanel({
               <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span>每日 3 轮：5品热身 → 全品/弱指强化 → 薄弱弦单练；稳拍 ≥ 80分 且干净率 ≥ 85% 再提速。</span>
             </div>
+            <p className="mt-2 text-[11px] leading-relaxed text-[var(--muted)]">
+              报告已自动保存：在「评估与薄弱区 → 最近练习记录」点「查看报告」，即可重开大图热力图回看。
+            </p>
           </div>
 
           {/* Collapsible Troubleshooting */}

@@ -10,7 +10,7 @@ import {
 import { Check, ChevronDown } from 'lucide-react'
 
 /** Accent themes: utilities use rgb(var(--acc) / alpha), SVG/canvas use var(--acc-hex). */
-export const ACCENTS = [
+const ACCENTS = [
   { id: 'violet', label: '紫罗兰', hex: '#8b5cf6', rgb: '139 92 246' },
   { id: 'blue', label: '天蓝', hex: '#2563eb', rgb: '37 99 235' },
   { id: 'rose', label: '玫红', hex: '#e11d48', rgb: '225 29 72' },
@@ -22,7 +22,7 @@ type AccentId = (typeof ACCENTS)[number]['id']
 const ACCENT_KEY = 'guitarx.accent'
 
 /** Neutral-palette style presets; token values live in index.css under [data-style]. */
-export const STYLES = [
+const STYLES = [
   { id: 'neutral', label: '冷灰（默认）', swatch: '#fafafa' },
   { id: 'warm', label: '暖纸', swatch: '#faf6ef' },
   { id: 'navy', label: '深蓝夜航', swatch: '#f3f6fa' },

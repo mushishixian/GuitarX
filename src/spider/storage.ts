@@ -1,9 +1,12 @@
+import type { EvalReport } from '@/beginner/evaluation'
 import type { SpiderPatternId } from '@/beginner/lessons'
 import type { SpiderRunRecord, StringScopeId } from '@/spider/diagnostics'
 
 const HISTORY_KEY = 'guitarx.spider.history.v1'
 const PREFS_KEY = 'guitarx.spider.prefs.v1'
+const REPORTS_KEY = 'guitarx.spider.reports.v1'
 const MAX_HISTORY = 120
+const MAX_REPORTS = 30
 
 export interface SpiderPrefs {
   pattern: SpiderPatternId
@@ -61,6 +64,99 @@ export function clearSpiderHistory(): void {
     localStorage.removeItem(HISTORY_KEY)
   } catch {
     // ignore
+  }
+  try {
+    localStorage.removeItem(REPORTS_KEY)
+  } catch {
+    // ignore
+  }
+}
+
+function readReports(): Record<string, EvalReport> {
+  const v = readJson<unknown>(REPORTS_KEY, {})
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return {}
+  return v as Record<string, EvalReport>
+}
+
+function pruneReports(
+  reports: Record<string, EvalReport>,
+  activeIds: string[] | undefined,
+  limit: number,
+): Record<string, EvalReport> {
+  const keys = Object.keys(reports)
+  if (keys.length <= limit && !activeIds) return reports
+  let keepOrder: string[]
+  if (activeIds && activeIds.length > 0) {
+    const keep = new Set(activeIds.slice(-limit))
+    keepOrder = activeIds.filter((id) => keep.has(id) && reports[id] !== undefined)
+    // Preserve any reports not listed in activeIds only if under the limit.
+    const extra = keys.filter((k) => !keepOrder.includes(k))
+    if (keepOrder.length < limit) {
+      keepOrder = [...keepOrder, ...extra.slice(-(limit - keepOrder.length))]
+    }
+  } else {
+    keepOrder = keys.slice(-limit)
+  }
+  const next: Record<string, EvalReport> = {}
+  for (const id of keepOrder) {
+    if (reports[id] !== undefined) next[id] = reports[id]
+  }
+  return next
+}
+
+export function saveSpiderReport(
+  runId: string,
+  report: EvalReport,
+  activeIds?: string[],
+): void {
+  try {
+    const order = activeIds && !activeIds.includes(runId) ? [...activeIds, runId] : activeIds
+    const reports = pruneReports({ ...readReports(), [runId]: report }, order, MAX_REPORTS)
+    try {
+      localStorage.setItem(REPORTS_KEY, JSON.stringify(reports))
+    } catch {
+      // Quota: keep only the most recent 10 and retry once.
+      try {
+        const trimmed = pruneReports(reports, order, 10)
+        localStorage.setItem(REPORTS_KEY, JSON.stringify(trimmed))
+      } catch {
+        // ignore quota errors
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSpiderReport(runId: string): EvalReport | null {
+  try {
+    const report = readReports()[runId]
+    return report && typeof report === 'object' ? report : null
+  } catch {
+    return null
+  }
+}
+
+export function loadSpiderReportIds(): string[] {
+  try {
+    return Object.keys(readReports())
+  } catch {
+    return []
+  }
+}
+
+export function loadLatestSpiderReport(
+  history: SpiderRunRecord[],
+): { report: EvalReport; record: SpiderRunRecord } | null {
+  try {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const record = history[i]
+      const report = loadSpiderReport(record.id)
+      if (report) return { report, record }
+    }
+    return null
+  } catch {
+    return null
   }
 }
 

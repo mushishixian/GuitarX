@@ -64,6 +64,29 @@ interface RawQaRow {
   created_at: number
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type SpiderRunRecordLike = Record<string, any>
+
+export interface SpiderImportItem {
+  record: SpiderRunRecordLike
+  report?: SpiderRunRecordLike | null
+}
+
+function spiderStr(v: unknown): string {
+  return typeof v === 'string' ? v : v == null ? '' : String(v)
+}
+function spiderInt(v: unknown, fallback = 0): number {
+  const n = typeof v === 'number' ? v : Number(v)
+  return Number.isFinite(n) ? Math.round(n) : fallback
+}
+function spiderFloat(v: unknown, fallback = 1): number {
+  const n = typeof v === 'number' ? v : Number(v)
+  return Number.isFinite(n) ? n : fallback
+}
+function spiderBoolInt(v: unknown): number {
+  return v === true || v === 1 || v === '1' ? 1 : 0
+}
+
 export class SqliteAiStore {
   private db: DatabaseSync
   readonly dbPath: string
@@ -96,6 +119,36 @@ export class SqliteAiStore {
         ON ai_qa (lesson_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_ai_qa_created
         ON ai_qa (created_at DESC);
+      CREATE TABLE IF NOT EXISTS spider_runs (
+        id TEXT PRIMARY KEY,
+        evaluated_at INTEGER NOT NULL,
+        date_key TEXT NOT NULL,
+        pattern TEXT NOT NULL,
+        start_fret INTEGER NOT NULL,
+        subdivision TEXT NOT NULL,
+        string_scope TEXT NOT NULL,
+        full_neck INTEGER NOT NULL DEFAULT 0,
+        mode TEXT NOT NULL,
+        bpm INTEGER NOT NULL,
+        actual_bpm INTEGER,
+        score INTEGER NOT NULL,
+        grade TEXT NOT NULL,
+        buzz_count INTEGER NOT NULL DEFAULT 0,
+        bleed_count INTEGER NOT NULL DEFAULT 0,
+        muted_count INTEGER NOT NULL DEFAULT 0,
+        wrong_count INTEGER NOT NULL DEFAULT 0,
+        clean_note_rate REAL NOT NULL DEFAULT 1.0,
+        total_notes INTEGER NOT NULL DEFAULT 0,
+        record_json TEXT NOT NULL,
+        report_json TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_spider_runs_eval_at
+        ON spider_runs (evaluated_at DESC);
+      CREATE TABLE IF NOT EXISTS app_prefs (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
     `)
   }
 
@@ -235,6 +288,158 @@ export class SqliteAiStore {
     const stmt = this.db.prepare('SELECT COUNT(*) AS cnt FROM ai_qa')
     const row = stmt.get() as { cnt: number } | undefined
     return Number(row?.cnt ?? 0)
+  }
+
+  private spiderParams(record: SpiderRunRecordLike, report: SpiderRunRecordLike | null | undefined) {
+    return [
+      spiderStr(record.id),
+      spiderInt(record.evaluatedAt),
+      spiderStr(record.dateKey),
+      spiderStr(record.pattern),
+      spiderInt(record.startFret),
+      spiderStr(record.subdivision),
+      spiderStr(record.stringScope),
+      spiderBoolInt(record.fullNeck),
+      spiderStr(record.mode),
+      spiderInt(record.bpm),
+      record.actualBpm == null ? null : spiderInt(record.actualBpm),
+      spiderInt(record.score),
+      spiderStr(record.grade),
+      spiderInt(record.buzzCount),
+      spiderInt(record.bleedCount),
+      spiderInt(record.mutedCount),
+      spiderInt(record.wrongCount),
+      spiderFloat(record.cleanNoteRate, 1),
+      spiderInt(record.totalNotes),
+      JSON.stringify(record),
+      report ? JSON.stringify(report) : null,
+    ]
+  }
+
+  saveSpiderRun(record: SpiderRunRecordLike, report?: SpiderRunRecordLike | null): void {
+    const stmt = this.db.prepare(`
+      INSERT OR REPLACE INTO spider_runs
+        (id, evaluated_at, date_key, pattern, start_fret, subdivision, string_scope,
+         full_neck, mode, bpm, actual_bpm, score, grade, buzz_count, bleed_count,
+         muted_count, wrong_count, clean_note_rate, total_notes, record_json, report_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    stmt.run(...this.spiderParams(record, report))
+  }
+
+  importSpiderRuns(items: SpiderImportItem[]): number {
+    let inserted = 0
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const stmt = this.db.prepare(`
+        INSERT OR IGNORE INTO spider_runs
+          (id, evaluated_at, date_key, pattern, start_fret, subdivision, string_scope,
+           full_neck, mode, bpm, actual_bpm, score, grade, buzz_count, bleed_count,
+           muted_count, wrong_count, clean_note_rate, total_notes, record_json, report_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      for (const item of items) {
+        if (!item?.record || !spiderStr(item.record.id)) continue
+        const info = stmt.run(...this.spiderParams(item.record, item.report ?? null))
+        inserted += Number(info.changes)
+      }
+      this.db.exec('COMMIT')
+    } catch (err) {
+      try { this.db.exec('ROLLBACK') } catch { /* ignore */ }
+      throw err
+    }
+    return inserted
+  }
+
+  listSpiderRuns(opts?: { limit?: number }): { runs: SpiderRunRecordLike[]; reportIds: string[] } {
+    const limit = opts?.limit && opts.limit > 0 ? Math.floor(opts.limit) : null
+    const sql = `
+      SELECT record_json, report_json IS NOT NULL AS has_report
+      FROM spider_runs
+      ORDER BY evaluated_at ASC, id ASC
+      ${limit ? `LIMIT ${limit}` : ''}
+    `
+    const rows = this.db.prepare(sql).all() as unknown as Array<{
+      record_json: string
+      has_report: number
+    }>
+    const runs: SpiderRunRecordLike[] = []
+    const reportIds: string[] = []
+    for (const row of rows) {
+      try {
+        const record = JSON.parse(row.record_json) as SpiderRunRecordLike
+        runs.push(record)
+        if (Number(row.has_report) === 1 && typeof record.id === 'string') {
+          reportIds.push(record.id)
+        }
+      } catch {
+        // skip corrupt row
+      }
+    }
+    return { runs, reportIds }
+  }
+
+  getSpiderReport(runId: string): SpiderRunRecordLike | null {
+    const row = this.db
+      .prepare('SELECT report_json FROM spider_runs WHERE id = ?')
+      .get(runId) as { report_json: string | null } | undefined
+    if (!row || !row.report_json) return null
+    try {
+      return JSON.parse(row.report_json) as SpiderRunRecordLike
+    } catch {
+      return null
+    }
+  }
+
+  getLatestSpiderReport(): { record: SpiderRunRecordLike; report: SpiderRunRecordLike | null } | null {
+    const row = (this.db.prepare(`
+        SELECT record_json, report_json FROM spider_runs
+        WHERE report_json IS NOT NULL
+        ORDER BY evaluated_at DESC, id DESC LIMIT 1
+      `).get() ??
+      this.db.prepare(`
+        SELECT record_json, report_json FROM spider_runs
+        ORDER BY evaluated_at DESC, id DESC LIMIT 1
+      `).get()) as { record_json: string; report_json: string | null } | undefined
+    if (!row) return null
+    let record: SpiderRunRecordLike = {}
+    let report: SpiderRunRecordLike | null = null
+    try { record = JSON.parse(row.record_json) as SpiderRunRecordLike } catch { /* keep {} */ }
+    if (row.report_json) {
+      try { report = JSON.parse(row.report_json) as SpiderRunRecordLike } catch { report = null }
+    }
+    return { record, report }
+  }
+
+  clearSpiderRuns(): number {
+    const info = this.db.prepare('DELETE FROM spider_runs').run()
+    return Number(info.changes)
+  }
+
+  countSpiderRuns(): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM spider_runs').get() as
+      | { cnt: number }
+      | undefined
+    return Number(row?.cnt ?? 0)
+  }
+
+  prefGet(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM app_prefs WHERE key = ?').get(key) as
+      | { value: string }
+      | undefined
+    return row?.value ?? null
+  }
+
+  prefSet(key: string, value: string): void {
+    this.db.prepare(`
+      INSERT INTO app_prefs (key, value, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(key, value, Date.now())
+  }
+
+  prefDelete(key: string): boolean {
+    const info = this.db.prepare('DELETE FROM app_prefs WHERE key = ?').run(key)
+    return Number(info.changes) > 0
   }
 
   close(): void {
@@ -422,6 +627,7 @@ export function guitarxAiDbPlugin(
               backend: 'sqlite',
               dbPath: dbStore.dbPath,
               qaCount: dbStore.countQa(),
+              spiderRunCount: dbStore.countSpiderRuns(),
             })
             return
           }
@@ -493,6 +699,65 @@ export function guitarxAiDbPlugin(
             const lessonId = parsedUrl.searchParams.get('lessonId') ?? undefined
             const count = dbStore.clearQa(lessonId)
             sendJson(res, 200, { ok: true, cleared: count })
+            return
+          }
+
+          if (pathname === '/api/db/spider/runs' && method === 'GET') {
+            const limitParam = parsedUrl.searchParams.get('limit')
+            const limit = limitParam ? Number(limitParam) : undefined
+            const { runs, reportIds } = dbStore.listSpiderRuns({ limit })
+            sendJson(res, 200, { runs, reportIds })
+            return
+          }
+
+          if (pathname === '/api/db/spider/runs' && method === 'POST') {
+            const body = await readJsonBody(req)
+            const record = body.record as SpiderRunRecordLike | undefined
+            if (!record || typeof record !== 'object' || typeof record.id !== 'string' || !record.id) {
+              sendJson(res, 400, { error: 'record with id is required' })
+              return
+            }
+            const report = (body.report ?? null) as SpiderRunRecordLike | null
+            dbStore.saveSpiderRun(record, report)
+            sendJson(res, 200, { ok: true })
+            return
+          }
+
+          if (pathname === '/api/db/spider/runs' && method === 'DELETE') {
+            const cleared = dbStore.clearSpiderRuns()
+            sendJson(res, 200, { ok: true, cleared })
+            return
+          }
+
+          if (pathname === '/api/db/spider/import' && method === 'POST') {
+            const body = await readJsonBody(req)
+            const rawItems = Array.isArray(body.items)
+              ? body.items
+              : Array.isArray(body)
+                ? (body as unknown[])
+                : []
+            const items = rawItems.filter(
+              (it): it is SpiderImportItem =>
+                Boolean(it && typeof it === 'object' && (it as SpiderImportItem).record),
+            )
+            const imported = dbStore.importSpiderRuns(items)
+            sendJson(res, 200, { ok: true, imported })
+            return
+          }
+
+          if (pathname === '/api/db/spider/report' && method === 'GET') {
+            const id = parsedUrl.searchParams.get('id') ?? ''
+            const report = id ? dbStore.getSpiderReport(id) : null
+            sendJson(res, 200, { report })
+            return
+          }
+
+          if (pathname === '/api/db/spider/latest' && method === 'GET') {
+            const latest = dbStore.getLatestSpiderReport()
+            sendJson(res, 200, {
+              record: latest?.record ?? null,
+              report: latest?.report ?? null,
+            })
             return
           }
 

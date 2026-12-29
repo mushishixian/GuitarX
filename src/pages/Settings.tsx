@@ -561,14 +561,16 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
             API Key 仅保存在你的本地数据库中，不会上传至任何第三方服务器（仅在提问时直接请求你配置的模型接口）
           </p>
 
-          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3">
               <div className="text-[11px] text-[var(--faint)]">存储引擎</div>
               <div className="mt-1 text-sm font-semibold">
                 {dbInfo
-                  ? dbInfo.backend === 'sqlite'
-                    ? '本地 SQLite 数据库'
-                    : '浏览器 IndexedDB'
+                  ? dbInfo.backend === 'rust-sqlite'
+                    ? 'Rust 本地 SQLite (rusqlite)'
+                    : dbInfo.backend === 'sqlite'
+                      ? '本地 SQLite 数据库'
+                      : '浏览器 IndexedDB'
                   : '检测中...'}
               </div>
             </div>
@@ -576,6 +578,12 @@ export default function SettingsPage({ onGoLearn }: SettingsPageProps) {
               <div className="text-[11px] text-[var(--faint)]">已存问答数量</div>
               <div className="mt-1 text-sm font-semibold tabular-nums">
                 {dbInfo ? `${dbInfo.qaCount} 条` : '-'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3">
+              <div className="text-[11px] text-[var(--faint)]">爬格子报告条数</div>
+              <div className="mt-1 text-sm font-semibold tabular-nums">
+                {dbInfo ? `${dbInfo.spiderRunCount ?? 0} 条` : '-'}
               </div>
             </div>
             <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/60 p-3">

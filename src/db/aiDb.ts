@@ -1,3 +1,5 @@
+import { isTauriRuntime, tauriInvoke } from './runtime'
+
 export type AiProviderId =
   | 'deepseek'
   | 'qwen'
@@ -38,9 +40,10 @@ export interface AiQaInsertInput {
 }
 
 export interface DbStatusInfo {
-  backend: 'sqlite' | 'indexeddb'
+  backend: 'sqlite' | 'rust-sqlite' | 'indexeddb'
   location: string
   qaCount: number
+  spiderRunCount: number
 }
 
 export const DEFAULT_AI_SETTINGS: AiSettings = {
@@ -57,8 +60,43 @@ const STORE_SETTINGS = 'ai_settings'
 const STORE_QA = 'ai_qa'
 
 let sqliteAvailablePromise: Promise<DbStatusInfo | null> | null = null
+let tauriAvailablePromise: Promise<boolean> | null = null
+
+interface RustDbStatus {
+  ok?: boolean
+  backend?: string
+  dbPath?: string
+  qaCount?: number
+  spiderRunCount?: number
+}
+
+async function probeTauriBackend(): Promise<DbStatusInfo | null> {
+  if (!isTauriRuntime()) return null
+  try {
+    const data = await tauriInvoke<RustDbStatus>('db_status')
+    if (!data.ok) return null
+    return {
+      backend: 'rust-sqlite',
+      location: data.dbPath ?? 'guitarx.db',
+      qaCount: Number(data.qaCount ?? 0),
+      spiderRunCount: Number(data.spiderRunCount ?? 0),
+    }
+  } catch {
+    return null
+  }
+}
+
+async function isTauriBackendAvailable(): Promise<boolean> {
+  if (!isTauriRuntime()) return false
+  if (!tauriAvailablePromise) {
+    tauriAvailablePromise = probeTauriBackend().then((info) => info !== null)
+  }
+  return tauriAvailablePromise
+}
 
 async function probeSqliteBackend(): Promise<DbStatusInfo | null> {
+  const tauriInfo = await probeTauriBackend()
+  if (tauriInfo) return tauriInfo
   if (typeof window === 'undefined') return null
   try {
     const resp = await fetch('/api/db/status', { method: 'GET' })
@@ -68,12 +106,14 @@ async function probeSqliteBackend(): Promise<DbStatusInfo | null> {
       backend?: string
       dbPath?: string
       qaCount?: number
+      spiderRunCount?: number
     }
     if (!data.ok || data.backend !== 'sqlite') return null
     return {
       backend: 'sqlite',
       location: data.dbPath ?? 'data/guitarx.db',
       qaCount: Number(data.qaCount ?? 0),
+      spiderRunCount: Number(data.spiderRunCount ?? 0),
     }
   } catch {
     return null
@@ -225,10 +265,19 @@ export async function getDbInfo(): Promise<DbStatusInfo> {
     backend: 'indexeddb',
     location: `浏览器 IndexedDB (${IDB_NAME})`,
     qaCount: items.length,
+    spiderRunCount: 0,
   }
 }
 
 export async function loadAiSettings(): Promise<AiSettings> {
+  if (await isTauriBackendAvailable()) {
+    try {
+      const settings = await tauriInvoke<AiSettings | null>('ai_settings_get')
+      return settings ?? { ...DEFAULT_AI_SETTINGS }
+    } catch {
+      // fall through to Vite SQLite / IndexedDB
+    }
+  }
   if (await isSqliteAvailable()) {
     const resp = await fetch('/api/db/settings')
     if (resp.ok) {
@@ -250,6 +299,14 @@ export async function saveAiSettings(
     baseUrl: input.baseUrl.trim().replace(/\/+$/, ''),
     model: input.model.trim(),
     updatedAt: Date.now(),
+  }
+
+  if (await isTauriBackendAvailable()) {
+    try {
+      return await tauriInvoke<AiSettings>('ai_settings_save', { settings: payload })
+    } catch (err) {
+      throw new Error(err instanceof Error ? err.message : '保存设置到 Rust SQLite 失败')
+    }
   }
 
   if (await isSqliteAvailable()) {
@@ -274,6 +331,18 @@ export async function listQaRecords(opts?: {
   query?: string
   limit?: number
 }): Promise<AiQaRecord[]> {
+  if (await isTauriBackendAvailable()) {
+    try {
+      const items = await tauriInvoke<AiQaRecord[]>('ai_qa_list', {
+        lessonId: opts?.lessonId ?? null,
+        query: opts?.query ?? null,
+        limit: opts?.limit ?? null,
+      })
+      return items ?? []
+    } catch {
+      // fall through
+    }
+  }
   if (await isSqliteAvailable()) {
     const params = new URLSearchParams()
     if (opts?.lessonId) params.set('lessonId', opts.lessonId)
@@ -303,6 +372,14 @@ export async function saveQaRecord(input: AiQaInsertInput): Promise<AiQaRecord> 
     createdAt: Date.now(),
   }
 
+  if (await isTauriBackendAvailable()) {
+    try {
+      return await tauriInvoke<AiQaRecord>('ai_qa_insert', { input: record })
+    } catch (err) {
+      throw new Error(err instanceof Error ? err.message : '保存问答记录到 Rust SQLite 失败')
+    }
+  }
+
   if (await isSqliteAvailable()) {
     const resp = await fetch('/api/db/qa', {
       method: 'POST',
@@ -321,6 +398,14 @@ export async function saveQaRecord(input: AiQaInsertInput): Promise<AiQaRecord> 
 }
 
 export async function deleteQaRecord(id: string): Promise<void> {
+  if (await isTauriBackendAvailable()) {
+    try {
+      await tauriInvoke<boolean>('ai_qa_delete', { id })
+      return
+    } catch {
+      // fall through
+    }
+  }
   if (await isSqliteAvailable()) {
     const resp = await fetch(`/api/db/qa/${encodeURIComponent(id)}`, {
       method: 'DELETE',
@@ -332,6 +417,16 @@ export async function deleteQaRecord(id: string): Promise<void> {
 }
 
 export async function clearQaRecords(lessonId?: string): Promise<number> {
+  if (await isTauriBackendAvailable()) {
+    try {
+      const cleared = await tauriInvoke<number>('ai_qa_clear', {
+        lessonId: lessonId ?? null,
+      })
+      return Number(cleared ?? 0)
+    } catch {
+      // fall through
+    }
+  }
   if (await isSqliteAvailable()) {
     const qs = lessonId ? `?lessonId=${encodeURIComponent(lessonId)}` : ''
     const resp = await fetch(`/api/db/qa${qs}`, { method: 'DELETE' })

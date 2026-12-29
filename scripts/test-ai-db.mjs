@@ -101,6 +101,91 @@ try {
     store2.close()
   })
 
+  test('spider_runs: save/list ASC/report/latest/import-ignore/clear (no 30 cap)', () => {
+    const store = new SqliteAiStore(dbFile)
+    const rec = (id, evaluatedAt, score = 88) => ({
+      id,
+      evaluatedAt,
+      dateKey: '2026-12-28',
+      pattern: '1234-up',
+      startFret: 5,
+      subdivision: 'quarter',
+      stringScope: 'all',
+      fullNeck: true,
+      mode: 'follow',
+      bpm: 72,
+      actualBpm: 71,
+      score,
+      grade: 'A',
+      buzzCount: 1,
+      bleedCount: 2,
+      mutedCount: 0,
+      wrongCount: 0,
+      cleanNoteRate: 0.92,
+      totalNotes: 24,
+      stringScores: [{ stringIdx: 0, score: 90, buzzCount: 1, bleedCount: 0 }],
+      fingerStats: [{ finger: '1指', hitRate: 1, relDb: 0.5, buzzCount: 0 }],
+      weakestCrossing: null,
+    })
+    const rep = (score) => ({
+      kind: 'spider',
+      overallScore: score,
+      grade: 'A',
+      bpm: 72,
+      mode: 'follow',
+      totalNotes: 24,
+      correctNotes: 23,
+      rows: [{ idx: 0 }],
+      coaching: ['贴紧品丝'],
+      evaluatedAt: 1700000000000,
+    })
+
+    // save out of order + one without a report
+    store.saveSpiderRun(rec('sp_new', 2000), rep(88))
+    store.saveSpiderRun(rec('sp_old', 1000), rep(80))
+    store.saveSpiderRun(rec('sp_bare', 3000))
+    assert.equal(store.countSpiderRuns(), 3)
+
+    const { runs, reportIds } = store.listSpiderRuns()
+    assert.deepEqual(runs.map((r) => r.id), ['sp_old', 'sp_new', 'sp_bare']) // ASC
+    assert.deepEqual([...reportIds].sort(), ['sp_new', 'sp_old'])
+
+    // full report round-trip
+    assert.deepEqual(store.getSpiderReport('sp_new'), rep(88))
+    assert.equal(store.getSpiderReport('sp_bare'), null)
+    assert.equal(store.getSpiderReport('missing'), null)
+
+    // latest prefers newest row WITH a report
+    const latest = store.getLatestSpiderReport()
+    assert.equal(latest.record.id, 'sp_new')
+    assert.deepEqual(latest.report, rep(88))
+
+    // import INSERT OR IGNORE: duplicate skipped, new inserted
+    const imported = store.importSpiderRuns([
+      { record: rec('sp_old', 1000, 1), report: rep(1) },
+      { record: rec('sp_imp', 4000), report: rep(77) },
+    ])
+    assert.equal(imported, 1)
+    assert.equal(store.countSpiderRuns(), 4)
+    assert.deepEqual(store.getSpiderReport('sp_old'), rep(80)) // unchanged by IGNORE
+
+    // saveSpiderRun is INSERT OR REPLACE
+    store.saveSpiderRun(rec('sp_old', 1000, 55), rep(55))
+    assert.equal(store.countSpiderRuns(), 4)
+    assert.deepEqual(store.getSpiderReport('sp_old'), rep(55))
+
+    // prefs round-trip (parallel table, same schema as Rust)
+    store.prefSet('k1', 'v1')
+    assert.equal(store.prefGet('k1'), 'v1')
+    assert.equal(store.prefDelete('k1'), true)
+    assert.equal(store.prefGet('k1'), null)
+
+    assert.equal(store.clearSpiderRuns(), 4)
+    assert.equal(store.countSpiderRuns(), 0)
+    assert.equal(store.getLatestSpiderReport(), null)
+    store.close()
+  })
+
   console.log(`AI DB tests: ${passed} passed, 0 failed`)
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true })
