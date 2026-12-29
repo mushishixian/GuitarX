@@ -40,14 +40,14 @@ export default function Fretboard({
   buzzIdxs,
   maxFret = 12,
 }: FretboardProps) {
-  const W = 860
-  const H = 338
-  const labelX = 48
+  const W = 980
+  const H = 264
+  const labelX = 44
   const openColX = 76
   const nutX = 104
-  const right = W - 20
-  const top = 58
-  const rowGap = (H - top - 34) / 5
+  const right = W - 18
+  const top = 48
+  const rowGap = (H - top - 24) / 5
   const fretWidth = (right - nutX) / maxFret
 
   const noteX = (fret: number) => (fret === 0 ? openColX : nutX + (fret - 0.5) * fretWidth)
@@ -86,7 +86,7 @@ export default function Fretboard({
         x={openColX}
         y={16}
         textAnchor="middle"
-        fontSize={12}
+        fontSize={13}
         fontWeight={700}
         fill="var(--muted)"
       >
@@ -96,7 +96,7 @@ export default function Fretboard({
         x={noteX(maxFret)}
         y={16}
         textAnchor="middle"
-        fontSize={12}
+        fontSize={13}
         fontWeight={700}
         fill="var(--muted)"
       >
@@ -135,7 +135,7 @@ export default function Fretboard({
         x={openColX}
         y={top - 18}
         textAnchor="middle"
-        fontSize="12"
+        fontSize="13"
         fontWeight="600"
         fill="var(--gauge-label)"
       >
@@ -232,7 +232,7 @@ export default function Fretboard({
             : isDone && !isTarget
               ? '#10b981'
               : 'var(--acc-hex)'
-        const r = isTarget ? 21 : 14
+        const r = isTarget ? 17 : 12
         const lf = leftFingerFor(note, notes)
         return (
           <g key={`${note.stringIdx}-${note.fret}-${idx}`}>
@@ -240,7 +240,7 @@ export default function Fretboard({
               <circle
                 cx={cx}
                 cy={cy}
-                r="28"
+                r="23"
                 fill="none"
                 stroke="var(--acc-hex)"
                 strokeWidth="2.5"
@@ -273,16 +273,16 @@ export default function Fretboard({
             {showLeftFinger && lf !== null && isTarget && (
               <g>
                 <circle
-                  cx={cx - 17}
-                  cy={cy - 15}
-                  r="9.5"
+                  cx={cx - 14}
+                  cy={cy - 13}
+                  r="8"
                   fill="#0284c7"
                   stroke="#ffffff"
                   strokeWidth="1.5"
                 />
                 <text
-                  x={cx - 17}
-                  y={cy - 11.5}
+                  x={cx - 14}
+                  y={cy - 9.5}
                   textAnchor="middle"
                   fontSize="10.5"
                   fontWeight="800"
@@ -296,16 +296,16 @@ export default function Fretboard({
             {showRightFinger && note.finger && isTarget && (
               <g>
                 <circle
-                  cx={cx + 17}
-                  cy={cy - 15}
-                  r="9.5"
+                  cx={cx + 14}
+                  cy={cy - 13}
+                  r="8"
                   fill="#0f172a"
                   stroke="#ffffff"
                   strokeWidth="1.5"
                 />
                 <text
-                  x={cx + 17}
-                  y={cy - 11.5}
+                  x={cx + 14}
+                  y={cy - 9.5}
                   textAnchor="middle"
                   fontSize="10.5"
                   fontWeight="800"
@@ -325,7 +325,7 @@ export default function Fretboard({
           <circle
             cx={noteX(p.fret)}
             cy={rowY(displayRowOf(p.stringIdx))}
-            r="12"
+            r="10"
             fill={p.state === 'correct' ? '#10b981' : p.state === 'wrong' ? '#ef4444' : '#f59e0b'}
             stroke="#ffffff"
             strokeWidth="2"

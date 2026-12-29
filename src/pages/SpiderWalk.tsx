@@ -2530,7 +2530,7 @@ export default function SpiderWalkPage({
                 className={`relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border bg-[var(--panel)] shadow-sm transition-colors ${stageBorderClass}`}
               >
                 {/* Prompt Banner */}
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--sunken)]/40 px-4 py-2">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--sunken)]/40 px-4 py-1.5">
                   {isFreeActive ? (
                     <div className="flex flex-wrap items-center gap-2.5">
                       <span className="flex shrink-0 items-center justify-center rounded-lg bg-amber-500 px-2 py-1 text-xs font-bold text-white">
@@ -2691,8 +2691,8 @@ export default function SpiderWalkPage({
                 )}
 
                 {/* Flexible Fretboard Area */}
-                <div className="flex min-h-[130px] flex-1 items-center justify-center px-3 py-1.5">
-                  <div className="h-full max-h-[245px] w-full">
+                <div className="flex min-h-[140px] flex-1 items-center justify-center px-4 py-1">
+                  <div className="h-full max-h-[290px] w-full">
                     <Fretboard
                       notes={isFreeActive ? [] : activeNotes}
                       targetIdx={isFreeActive ? -1 : Math.min(cursorIdx, Math.max(0, activeNotes.length - 1))}
@@ -2780,7 +2780,7 @@ export default function SpiderWalkPage({
                 </div>
 
                 {/* Compact TabStaff Dock (never pushed off-screen) */}
-                <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/20 px-3 py-2">
+                <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/20 px-3 py-1.5">
                   <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-[var(--muted)]">六线谱</span>

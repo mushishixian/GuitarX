@@ -186,7 +186,7 @@ function TunerGauge({ result }: { result: Omit<PitchResult, 'clarity'> | null })
 
   return (
     <div className="w-full">
-      <svg viewBox="0 0 460 320" className="mx-auto h-full max-h-[320px] w-full select-none" aria-hidden>
+      <svg viewBox="0 0 460 320" className="mx-auto h-full max-h-[250px] w-full select-none" aria-hidden>
         <defs>
           <radialGradient id="tuner-halo" cx="50%" cy="50%" r="50%">
             <stop offset="0%" stopColor={haloInner} />
@@ -386,7 +386,7 @@ function InputWaveform({
   return (
     <div className="relative" aria-hidden>
       <div
-        className="flex h-20 items-center gap-[2px] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-2"
+        className="flex h-14 items-center gap-[2px] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--sunken)] px-2"
         style={{
           backgroundImage:
             'linear-gradient(rgba(148,163,184,0.14) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.14) 1px, transparent 1px)',
@@ -501,7 +501,7 @@ function LiveWaveform({
     <div className="relative">
       <canvas
         ref={canvasRef}
-        className="block h-20 w-full rounded-xl border border-[var(--border)] bg-[var(--sunken)]"
+        className="block h-14 w-full rounded-xl border border-[var(--border)] bg-[var(--sunken)]"
         aria-label="实时输入波形"
       />
       <span className="absolute right-2 top-2 flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 backdrop-blur-sm dark:text-emerald-300">
@@ -539,12 +539,12 @@ function HeadstockGuide({
   // Real gauge order: string index 0 (6th/low E) is thickest, index 5 (1st/high e) thinnest.
   const stringGauges = [2.2, 1.9, 1.6, 1.4, 1.1, 0.8]
   const sideLabels: Array<{ text: string; x: number; y: number; anchor: 'end' | 'start'; idx: number }> = [
-    { text: '6·E', x: 92, y: 52, anchor: 'end', idx: 0 },
-    { text: '5·A', x: 92, y: 80, anchor: 'end', idx: 1 },
-    { text: '4·D', x: 92, y: 108, anchor: 'end', idx: 2 },
-    { text: '1·e', x: 208, y: 52, anchor: 'start', idx: 5 },
-    { text: '2·B', x: 208, y: 80, anchor: 'start', idx: 4 },
-    { text: '3·G', x: 208, y: 108, anchor: 'start', idx: 3 },
+    { text: '6·E', x: 72, y: 52, anchor: 'end', idx: 0 },
+    { text: '5·A', x: 72, y: 80, anchor: 'end', idx: 1 },
+    { text: '4·D', x: 72, y: 108, anchor: 'end', idx: 2 },
+    { text: '1·e', x: 228, y: 52, anchor: 'start', idx: 5 },
+    { text: '2·B', x: 228, y: 80, anchor: 'start', idx: 4 },
+    { text: '3·G', x: 228, y: 108, anchor: 'start', idx: 3 },
   ]
   const dirColor =
     dirKind === 'ok'
@@ -559,13 +559,13 @@ function HeadstockGuide({
   const progressLabels = STRINGS.map((s) => `${s.no}${s.no === 1 ? 'e' : s.name.charAt(0)}`)
 
   return (
-    <section className="rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-4 shadow-sm">
+    <section className="rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-3.5 shadow-sm">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-bold">琴头弦钮定位</h2>
         <span className="text-[11px] text-[var(--faint)]">点击弦钮可手动切弦</span>
       </div>
 
-      <svg viewBox="0 0 300 222" className="mx-auto mt-2 h-auto w-full max-w-[300px] text-[var(--faint)]" aria-hidden>
+      <svg viewBox="0 0 300 222" className="mx-auto mt-2 h-auto max-h-[170px] w-full max-w-[300px] text-[var(--faint)]" aria-hidden>
         <defs>
           <linearGradient id="headstock-wood" x1="0" y1="0" x2="1" y2="1">
             <stop offset="0%" stopColor="#9a6535" />
@@ -624,10 +624,11 @@ function HeadstockGuide({
           const stateColor = isActive ? dirColor : isTuned ? '#10b981' : undefined
           return (
             <g key={`peg-${i}`} onClick={() => onSelectString(i)} className="cursor-pointer">
+              {/* Peg spans 84..112 (left) / 188..216 (right), keeping >=12px from side labels at x=72/228 */}
               <rect
-                x={left ? p.x - 40 : p.x + 18}
+                x={left ? p.x - 34 : p.x + 6}
                 y={p.y - 6}
-                width="22"
+                width="28"
                 height="12"
                 rx="6"
                 fill={stateColor ?? 'url(#tuner-metal)'}
@@ -716,7 +717,7 @@ function HeadstockGuide({
       </svg>
 
       {/* Six-string completion dots: green check once a string is tuned */}
-      <div className="mt-1 flex items-center justify-between gap-1" aria-label="已调弦进度">
+      <div className="mt-3 flex items-center justify-between gap-1" aria-label="已调弦进度">
         {STRINGS.map((s, i) => {
           const tuned = tunedSet.has(i)
           const active = i === stringIdx
@@ -738,10 +739,12 @@ function HeadstockGuide({
             </button>
           )
         })}
-        <span className="text-[11px] tabular-nums text-[var(--faint)]">{tunedStrings.length}/6</span>
+        <span className="flex items-center self-center text-[11px] leading-none tabular-nums text-[var(--faint)]">
+          {tunedStrings.length}/6
+        </span>
       </div>
 
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/70 px-3 py-2 text-xs">
+      <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--sunken)]/70 px-3 py-2 text-xs">
         <span className="text-[var(--faint)]">当前弦：</span>
         <span className="font-bold text-[var(--text)]">
           {current.no}弦 {noteName}
@@ -1170,9 +1173,9 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Top Context Bar */}
-      <div className="relative z-20 shrink-0 border-b border-[var(--border)] bg-[var(--panel)]/65 px-4 py-2 lg:px-6">
+      <div className="relative z-20 shrink-0 border-b border-[var(--border)] bg-[var(--panel)]/65 px-4 py-1.5 lg:px-6">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             {/* Audio status pill */}
@@ -1655,7 +1658,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
       </div>
 
       {/* Main 2-Column Studio Stage */}
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-4 p-4 lg:p-6">
+      <main className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col gap-3 overflow-hidden px-4 py-3 lg:px-5">
         {liveError && (
           <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs font-medium text-red-500">
             {liveError}
@@ -1685,9 +1688,9 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
           </div>
         )}
 
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_350px]">
+        <div className="grid min-h-0 flex-1 items-stretch gap-4 lg:grid-cols-[minmax(0,1fr)_350px]">
           {/* Left Hero Gauge Card */}
-          <section className="flex flex-col gap-4 rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-5 shadow-sm">
+          <section className="flex min-h-0 flex-col justify-between gap-2.5 rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-4 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex rounded-xl border border-[var(--border)] bg-[var(--sunken)] p-0.5 text-xs">
                 {(
@@ -1732,7 +1735,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
               </div>
             </div>
 
-            <div className="flex flex-1 items-center justify-center py-1">
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center">
               <TunerGauge result={result} />
             </div>
 
@@ -1749,7 +1752,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
                       setMode('manual')
                       setSelectedIdx(i)
                     }}
-                    className={`relative overflow-hidden rounded-2xl border px-2 pb-2.5 pt-3 text-center transition-all ${
+                    className={`relative overflow-hidden rounded-2xl border px-2 py-2 text-center transition-all ${
                       isActive
                         ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc))] text-white shadow-[0_0_22px_rgb(var(--acc)/0.35)]'
                         : isTuned
@@ -1805,7 +1808,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
           </section>
 
           {/* Right Column */}
-          <div className="flex flex-col gap-4">
+          <div className="flex min-h-0 flex-col gap-3">
             <HeadstockGuide
               stringIdx={activeIdx}
               noteName={frequencyToPitch(midiToFrequency(targets[activeIdx])).note}
@@ -1817,7 +1820,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
               }}
             />
 
-            <section className="rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-4 shadow-sm">
+            <section className="flex flex-1 flex-col justify-between rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-3.5 shadow-sm">
               <h2 className="text-sm font-bold">新手防断弦调音技巧</h2>
               <ol className="mt-2.5 space-y-2 text-xs leading-relaxed text-[var(--muted)]">
                 <li className="flex items-start gap-2">

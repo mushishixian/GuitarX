@@ -32,7 +32,7 @@ import { loadSpiderHistory, loadSpiderPrefs } from '@/spider/storage'
 
 type ViewId = 'home' | 'beginner' | 'spider' | 'tuner' | 'arranger' | 'debug' | 'settings'
 
-const panel = 'gx-card rounded-3xl border border-[var(--border)] bg-[var(--panel)] p-5 sm:p-6'
+const panel = 'gx-card rounded-3xl border border-[var(--border)] bg-[var(--panel)] p-4'
 
 function ProgressRing({
   pct,
@@ -162,13 +162,13 @@ function DashboardView({
   ]
 
   return (
-    <main className="flex-1 overflow-y-auto p-4 lg:p-8">
-      <div className="mx-auto flex max-w-6xl flex-col gap-5">
-        <section className="gx-card gx-studio-surface flex flex-col gap-5 rounded-3xl border border-[var(--border)] bg-[var(--panel)] p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
+    <main className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 lg:px-6 lg:py-4 max-lg:overflow-y-auto">
+      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col justify-between gap-3.5">
+        <section className="gx-card gx-studio-surface flex flex-col gap-3 rounded-3xl border border-[var(--border)] bg-[var(--panel)] p-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0">
             <h1 className="text-2xl font-bold tracking-tight">今日练习工作台</h1>
             <p className="mt-1 text-sm text-[var(--faint)]">按主线循序渐进，每次只攻克一个小目标</p>
-            <ol className="mt-4 flex flex-wrap items-center gap-1.5" aria-label="今日建议节奏">
+            <ol className="mt-2 flex flex-wrap items-center gap-1.5" aria-label="今日建议节奏">
               {rhythmSteps.map((step, i) => (
                 <li key={step} className="flex items-center gap-1.5">
                   {i > 0 && (
@@ -187,7 +187,7 @@ function DashboardView({
             {kpis.map((kpi) => (
               <div
                 key={kpi.label}
-                className="min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--sunken)]/70 px-3.5 py-3"
+                className="min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--sunken)]/70 px-3.5 py-2"
               >
                 <span className="block text-[10px] font-semibold tracking-[0.14em] text-[var(--faint)]">{kpi.label}</span>
                 <span className={`mt-1 block text-base font-bold tabular-nums ${kpi.valueClass ?? 'text-[var(--text)]'}`}>
@@ -199,7 +199,7 @@ function DashboardView({
           </div>
         </section>
 
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div className="grid min-h-0 flex-1 gap-3.5 lg:grid-cols-2">
           <section className={`${panel} flex flex-col justify-between`}>
             <div>
               <div className="flex items-start justify-between gap-4">
@@ -207,13 +207,13 @@ function DashboardView({
                   <span className="inline-block rounded-full bg-[rgb(var(--acc)/0.14)] px-2.5 py-0.5 text-xs font-semibold text-[rgb(var(--acc))]">
                     推荐下一课 · Stage {nextLesson.module} {STAGES[nextLesson.module].title}
                   </span>
-                  <h2 className="mt-3 text-xl font-bold">{nextLesson.title}</h2>
+                  <h2 className="mt-2 text-xl font-bold">{nextLesson.title}</h2>
                   <p className="mt-1.5 text-sm leading-relaxed text-[var(--faint)]">{nextLesson.desc}</p>
                 </div>
                 <ProgressRing pct={pct} center={`${pct}%`} sub="主线完成" />
               </div>
 
-              <div className="mt-6 flex items-center gap-3">
+              <div className="mt-3 flex items-center gap-3">
                 <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--track)]">
                   <div
                     className="h-full rounded-full bg-[rgb(var(--acc))] transition-all"
@@ -226,7 +226,7 @@ function DashboardView({
               </div>
             </div>
 
-            <div className="mt-6 flex flex-wrap gap-2.5">
+            <div className="mt-3 flex flex-wrap gap-2.5">
               <button
                 type="button"
                 onClick={() => onNavigate('beginner')}
@@ -260,7 +260,7 @@ function DashboardView({
                       </span>
                     )}
                   </div>
-                  <h2 className="mt-3 text-xl font-bold tabular-nums">
+                  <h2 className="mt-2 text-xl font-bold tabular-nums">
                     今日 {spiderStats.todayRuns} / {spiderStats.dailyGoal} 轮
                   </h2>
                   <p className="mt-1.5 text-sm leading-relaxed text-[var(--faint)]">{spiderWeak.summaryText}</p>
@@ -272,7 +272,7 @@ function DashboardView({
                 />
               </div>
 
-              <div className="mt-5 flex items-center gap-3">
+              <div className="mt-3 flex items-center gap-3">
                 <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--track)]">
                   <div
                     className="h-full rounded-full bg-[rgb(var(--acc))] transition-all"
@@ -285,7 +285,7 @@ function DashboardView({
               </div>
             </div>
 
-            <div className="mt-6 flex flex-wrap gap-2.5">
+            <div className="mt-3 flex flex-wrap gap-2.5">
               <button
                 type="button"
                 onClick={() => onNavigate('spider')}
@@ -317,7 +317,7 @@ function DashboardView({
             <h2 className="text-base font-bold">快速入口</h2>
             <p className="text-xs text-[var(--faint)]">四个常用模块，一键直达今日练习</p>
           </div>
-          <div className="mt-3.5 grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+          <div className="mt-2 grid grid-cols-2 gap-3 lg:grid-cols-4">
             {quickTools.map((tool) => {
               const Icon = tool.icon
               return (
@@ -325,7 +325,7 @@ function DashboardView({
                   key={tool.label}
                   type="button"
                   onClick={() => onNavigate(tool.view)}
-                  className="group relative flex flex-col items-start gap-3 rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-4 text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-[rgb(var(--acc)/0.45)] hover:shadow-md active:translate-y-0"
+                  className="group relative flex flex-col items-start gap-2 rounded-2xl border border-[var(--border)] bg-[var(--panel)] p-3.5 text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-[rgb(var(--acc)/0.45)] hover:shadow-md active:translate-y-0"
                 >
                   <span className={`flex size-9 items-center justify-center rounded-xl ${tool.badgeClass}`}>
                     <Icon className="size-[18px]" aria-hidden />
@@ -441,9 +441,6 @@ export default function App() {
                 >
                   <Icon className="size-3.5" aria-hidden />
                   <span>{item.label}</span>
-                  {active && (
-                    <span aria-hidden className="absolute inset-x-3.5 bottom-1 h-[3px] rounded-full bg-[rgb(var(--acc))]" />
-                  )}
                 </button>
               )
             })}
@@ -480,11 +477,11 @@ export default function App() {
         {/* Main Content */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {view === 'tuner' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden max-lg:overflow-y-auto">
               <TunerPage onGoPractice={() => setView('beginner')} />
             </div>
           ) : view === 'debug' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden max-lg:overflow-y-auto">
               <AudioDebugPage />
             </div>
           ) : view === 'beginner' ? (
@@ -499,11 +496,11 @@ export default function App() {
               navSignal={spiderNavSignal}
             />
           ) : view === 'arranger' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden max-lg:overflow-y-auto">
               <ArrangerPage />
             </div>
           ) : view === 'settings' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden max-lg:overflow-y-auto">
               <SettingsPage onGoLearn={() => setView('beginner')} />
             </div>
           ) : (

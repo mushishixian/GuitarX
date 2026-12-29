@@ -52,8 +52,7 @@ const SILENCE_RMS = 0.005
 const RING_SIZE = 8192
 const WAVE_DISPLAY = 4096
 
-const panel =
-  'rounded-xl border border-[var(--border)]  bg-[var(--panel)] p-4'
+const panel = 'rounded-xl border border-[var(--border)] bg-[var(--panel)]'
 
 interface Level {
   rms: number
@@ -93,7 +92,7 @@ function PitchGauge({ pitch }: { pitch: PitchResult | null }) {
     return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 0 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`
   }
   return (
-    <svg viewBox="0 0 200 112" className="mx-auto h-28 w-full max-w-xs" aria-hidden>
+    <svg viewBox="0 0 200 112" className="mx-auto h-20 w-full max-w-[170px]" aria-hidden>
       <circle cx={cx} cy={cy} r={54} fill="var(--gauge-bg)" stroke="var(--gauge-border)" />
       <path
         d={arcPath(-50, 50, 70)}
@@ -517,10 +516,10 @@ export default function AudioDebugPage() {
         : { label: '偏高', className: 'text-amber-600 dark:text-amber-300' }
 
   return (
-    <>
-      <header className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-3 lg:px-6">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
-          <AudioWaveform className="size-5" aria-hidden />
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-2">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
+          <AudioWaveform className="size-4" aria-hidden />
         </span>
         <div className="min-w-0">
           <h1 className="text-base font-semibold text-[var(--text)] dark:text-white">
@@ -533,7 +532,7 @@ export default function AudioDebugPage() {
         <span className="ml-auto flex flex-wrap items-center gap-2">
           {currentDeviceShort && (
             <span
-              className="hidden max-w-44 items-center gap-1.5 truncate rounded-full border border-[var(--border)] bg-[var(--sunken)] px-2.5 py-1.5 text-xs text-[var(--muted)] sm:inline-flex"
+              className="hidden max-w-44 items-center gap-1.5 truncate rounded-full border border-[var(--border)] bg-[var(--sunken)] px-2.5 py-1 text-xs text-[var(--muted)] sm:inline-flex"
               title={currentDeviceShort}
             >
               <Mic className="size-3.5 shrink-0" aria-hidden />
@@ -541,7 +540,7 @@ export default function AudioDebugPage() {
             </span>
           )}
           <span
-            className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm font-medium ${
+            className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${
               running
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
                 : 'border-[var(--border)] bg-[var(--panel)] text-[var(--faint)]'
@@ -563,9 +562,9 @@ export default function AudioDebugPage() {
         </span>
       </header>
 
-      <main className="grid min-h-0 flex-1 gap-3 overflow-y-auto p-4 lg:p-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <main className="grid min-h-0 flex-1 gap-3 overflow-hidden max-xl:overflow-y-auto p-3 lg:p-4 xl:grid-cols-[minmax(0,1fr)_350px]">
         <div className="flex min-h-0 flex-col gap-3">
-          <section className={panel}>
+          <section className={`${panel} shrink-0 p-3.5`}>
             <div className="flex items-center gap-2.5">
               <span className="flex size-8 items-center justify-center rounded-lg bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
                 <Mic className="size-4" aria-hidden />
@@ -575,7 +574,7 @@ export default function AudioDebugPage() {
                 <p className="text-xs text-[var(--faint)]">选择输入设备并固定默认麦克风</p>
               </div>
             </div>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               <AppSelect
                 value={selectedId}
                 options={[
@@ -681,7 +680,7 @@ export default function AudioDebugPage() {
             </div>
             {defaultDeviceId && (
               <p
-                className={`mt-3 flex flex-wrap items-center gap-1.5 rounded-lg border px-3 py-2 text-xs ${
+                className={`mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
                   defaultDeviceMissing
                     ? 'border-red-500/30 bg-red-500/5 text-red-600 dark:text-red-300'
                     : 'border-emerald-500/25 bg-emerald-500/5 text-[var(--muted)]'
@@ -699,14 +698,14 @@ export default function AudioDebugPage() {
               </p>
             )}
             {trackInfo && running && (
-              <p className="mt-2 text-xs text-[var(--faint)]">{trackInfo}</p>
+              <p className="mt-1.5 text-xs text-[var(--faint)]">{trackInfo}</p>
             )}
             {error && (
-              <p className="mt-2 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-500">
+              <p className="mt-2 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs text-red-500">
                 {error}
               </p>
             )}
-            <label className="mt-3 flex items-center gap-3 text-sm">
+            <label className="mt-2 flex items-center gap-3 text-xs">
               <span className="flex shrink-0 items-center gap-1.5 text-[var(--muted)]">
                 <SlidersHorizontal className="size-4" aria-hidden />
                 灵敏度（降低清晰度门槛）
@@ -726,7 +725,7 @@ export default function AudioDebugPage() {
             </label>
           </section>
 
-          <section className={`${panel} flex min-h-0 flex-1 flex-col`}>
+          <section className={`${panel} flex min-h-0 flex-1 flex-col p-3.5`}>
             <div className="flex items-center gap-3">
               <span className="flex size-8 items-center justify-center rounded-lg bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
                 <AudioLines className="size-4" aria-hidden />
@@ -739,15 +738,15 @@ export default function AudioDebugPage() {
                 </span>
               )}
             </div>
-            <canvas ref={canvasRef} className="mt-3 h-44 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] shadow-inner dark:bg-[var(--bg)]" aria-label="实时输入波形" />
-            <canvas ref={specRef} className="mt-2 h-20 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] shadow-inner dark:bg-[var(--bg)]" aria-label="实时频谱" />
-            <div className="mt-3 flex items-center gap-2">
+            <canvas ref={canvasRef} className="mt-2 min-h-[110px] flex-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] shadow-inner dark:bg-[var(--bg)]" aria-label="实时输入波形" />
+            <canvas ref={specRef} className="mt-2 h-16 w-full shrink-0 rounded-lg border border-[var(--border)] bg-[var(--bg)] shadow-inner dark:bg-[var(--bg)]" aria-label="实时频谱" />
+            <div className="mt-2 flex shrink-0 items-center gap-2">
               <Volume2 className="size-4 shrink-0 text-[var(--faint)]" aria-hidden />
-              <div className="h-2.5 w-full flex-1 overflow-hidden rounded-full bg-[var(--track)]">
+              <div className="h-2 w-full flex-1 overflow-hidden rounded-full bg-[var(--track)]">
                 <div ref={meterBarRef} className="h-full rounded-full bg-emerald-500" style={{ width: '0%' }} />
               </div>
             </div>
-            <div className="relative ml-6 h-4 text-[10px] tabular-nums text-[var(--faint)]" aria-hidden>
+            <div className="relative ml-6 h-3.5 shrink-0 text-[10px] tabular-nums text-[var(--faint)]" aria-hidden>
               {[
                 { label: '-60', left: 0 },
                 { label: '-36', left: 28 },
@@ -771,14 +770,14 @@ export default function AudioDebugPage() {
                 </span>
               ))}
             </div>
-            <div className="mt-2 grid grid-cols-3 gap-2">
-              <div className="rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
+            <div className="mt-1.5 grid shrink-0 grid-cols-3 gap-1.5">
+              <div className="rounded-lg bg-[var(--sunken)] px-2 py-1.5 text-center">
                 <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">RMS</p>
                 <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[var(--text)] dark:text-white">
                   {level ? level.rms.toFixed(4) : '—'}
                 </p>
               </div>
-              <div className="rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
+              <div className="rounded-lg bg-[var(--sunken)] px-2 py-1.5 text-center">
                 <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">峰值 Peak</p>
                 <p
                   className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
@@ -788,7 +787,7 @@ export default function AudioDebugPage() {
                   {level ? level.peak.toFixed(3) : '—'}
                 </p>
               </div>
-              <div className="rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
+              <div className="rounded-lg bg-[var(--sunken)] px-2 py-1.5 text-center">
                 <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">dBFS</p>
                 <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[var(--text)] dark:text-white">
                   {level
@@ -800,7 +799,7 @@ export default function AudioDebugPage() {
               </div>
             </div>
             {!level && (
-              <p className="mt-2 text-sm text-[var(--muted)]">
+              <p className="mt-1.5 shrink-0 text-xs text-[var(--muted)]">
                 尚未采集：点「开始采集」后拨弦，这里应能看到波形和电平。
                 {running ? '' : ' · 等待启动'}
               </p>
@@ -808,91 +807,104 @@ export default function AudioDebugPage() {
           </section>
         </div>
 
-        <div className="flex min-h-0 flex-col gap-3">
-          <section className={panel}>
-            <div className="flex items-center gap-2.5">
-              <span className="flex size-8 items-center justify-center rounded-lg bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
+        <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto">
+          <section className={`${panel} shrink-0 p-3.5`}>
+            <div className="flex items-center gap-2">
+              <span className="flex size-7 items-center justify-center rounded-lg bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
                 <Volume2 className="size-4" aria-hidden />
               </span>
-              <h2 className="font-semibold">音高读数仪</h2>
+              <h2 className="text-sm font-semibold">音高读数仪</h2>
               {pitch && centsState?.label === '按准' && (
                 <span className="ml-auto rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-600 ring-1 ring-emerald-500/30 dark:text-emerald-300">
                   按准
                 </span>
               )}
             </div>
-            <PitchGauge pitch={pitch} />
-            <p
-              className={`mt-1 text-center text-5xl font-bold ${
-                pitch && centsState?.label === '按准'
-                  ? 'text-emerald-500'
-                  : 'text-[var(--text)] dark:text-white'
-              }`}
-            >
-              {pitch ? pitch.note : '--'}
-            </p>
-            {pitch && centsState ? (
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <div className="rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
-                  <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">频率</p>
-                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[var(--text)] dark:text-white">
-                    {pitch.frequency.toFixed(2)} Hz
+            <div className="mt-1 flex items-center gap-2">
+              <div className="w-[160px] shrink-0">
+                <PitchGauge pitch={pitch} />
+              </div>
+              <div className="min-w-0 flex-1 text-center">
+                <p
+                  className={`text-4xl font-bold leading-none ${
+                    pitch && centsState?.label === '按准'
+                      ? 'text-emerald-500'
+                      : 'text-[var(--text)] dark:text-white'
+                  }`}
+                >
+                  {pitch ? pitch.note : '--'}
+                </p>
+                {pitch && centsState ? (
+                  <>
+                    <p className="mt-1.5 truncate text-xs tabular-nums text-[var(--faint)]">
+                      频率{' '}
+                      <span className="font-mono font-semibold text-[var(--text)] dark:text-white">
+                        {pitch.frequency.toFixed(2)} Hz
+                      </span>
+                    </p>
+                    <p
+                      className={`mt-0.5 truncate text-xs font-semibold tabular-nums ${centsState.className}`}
+                    >
+                      音分偏差 {pitch.cents > 0 ? '+' : ''}
+                      {pitch.cents} 音分 · {centsState.label}
+                    </p>
+                  </>
+                ) : (
+                  <p className="mt-1.5 text-xs leading-snug text-[var(--muted)]">
+                    等待拨弦…（电平太低时先调声卡增益）
                   </p>
+                )}
+              </div>
+            </div>
+            {pitch && centsState && (
+              <div className="mt-2 flex items-center gap-1.5">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-[var(--sunken)] px-2.5 py-1.5">
+                  <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">
+                    最接近空弦
+                  </span>
+                  <span className="truncate text-xs font-semibold text-emerald-600 dark:text-emerald-300">
+                    {nearestString}
+                  </span>
                 </div>
-                <div className="rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
-                  <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">音分偏差</p>
-                  <p className={`mt-0.5 text-sm font-semibold tabular-nums ${centsState.className}`}>
-                    {pitch.cents > 0 ? '+' : ''}
-                    {pitch.cents} 音分 · {centsState.label}
-                  </p>
-                </div>
-                <div className="col-span-2 rounded-lg bg-[var(--sunken)] px-3 py-2">
-                  <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">
-                    <span>清晰度 clarity</span>
-                    <span className="font-mono text-xs tabular-nums text-[var(--muted)]">
-                      {pitch.clarity.toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--track)]">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-[var(--sunken)] px-2.5 py-1.5">
+                  <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">
+                    清晰度 clarity
+                  </span>
+                  <span className="shrink-0 font-mono text-xs tabular-nums text-[var(--muted)]">
+                    {pitch.clarity.toFixed(2)}
+                  </span>
+                  <div className="h-1.5 min-w-8 flex-1 overflow-hidden rounded-full bg-[var(--track)]">
                     <div
                       className="h-full rounded-full bg-[rgb(var(--acc))]"
                       style={{ width: `${Math.round(pitch.clarity * 100)}%` }}
                     />
                   </div>
                 </div>
-                <div className="col-span-2 rounded-lg bg-[var(--sunken)] px-3 py-2 text-center">
-                  <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--faint)]">最接近空弦</p>
-                  <p className="mt-0.5 text-sm font-semibold text-emerald-600 dark:text-emerald-300">
-                    {nearestString}
-                  </p>
-                </div>
               </div>
-            ) : (
-              <p className="mt-2 text-center text-sm text-[var(--muted)]">
-                等待拨弦…（电平太低时先调声卡增益）
-              </p>
             )}
           </section>
 
-          <PickupCalibrationWizard
-            variant="card"
-            profile={pickupProfile}
-            getHandle={() => handleRef.current}
-            ensureHandle={() => startCapture()}
-            deviceLabel={inputDeviceLabel || undefined}
-            onSaved={(p) => setPickupProfile(p)}
-            onCleared={() => setPickupProfile(null)}
-          />
+          <div className="shrink-0">
+            <PickupCalibrationWizard
+              variant="card"
+              profile={pickupProfile}
+              getHandle={() => handleRef.current}
+              ensureHandle={() => startCapture()}
+              deviceLabel={inputDeviceLabel || undefined}
+              onSaved={(p) => setPickupProfile(p)}
+              onCleared={() => setPickupProfile(null)}
+            />
+          </div>
 
-          <section className={panel}>
-            <h2 className="font-semibold">硬件检查清单</h2>
-            <ol className="mt-3 space-y-2">
+          <section className={`${panel} shrink-0 p-3`}>
+            <h2 className="text-sm font-semibold">硬件检查清单</h2>
+            <ol className="mt-2 space-y-1 text-xs">
               {HARDWARE_CHECKLIST.map((item, i) => (
                 <li
                   key={item}
-                  className="flex items-start gap-2.5 rounded-lg bg-[var(--sunken)]/60 px-3 py-2 text-sm text-[var(--muted)]"
+                  className="flex items-start gap-2 rounded-lg bg-[var(--sunken)]/60 px-2.5 py-1.5 text-xs leading-snug text-[var(--muted)]"
                 >
-                  <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-[rgb(var(--acc)/0.15)] text-[11px] font-bold tabular-nums text-[rgb(var(--acc))]">
+                  <span className="mt-px flex size-4 shrink-0 items-center justify-center rounded-full bg-[rgb(var(--acc)/0.15)] text-[10px] font-bold tabular-nums text-[rgb(var(--acc))]">
                     {i + 1}
                   </span>
                   <span>{item}</span>
@@ -902,6 +914,6 @@ export default function AudioDebugPage() {
           </section>
         </div>
       </main>
-    </>
+    </div>
   )
 }

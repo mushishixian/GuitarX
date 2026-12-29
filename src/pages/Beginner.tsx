@@ -2667,7 +2667,7 @@ export default function BeginnerPage({
               ) : (
                 <>
                   {/* Flexible Fretboard Area (adapts to viewport, never pushes Hands/TabStaff off-screen) */}
-                  <div className="flex min-h-[120px] flex-1 items-center gap-3 px-3 py-1">
+                  <div className="flex min-h-[145px] flex-1 items-center gap-3 px-4 py-1.5">
                     {activeChordObj && (
                       <div className="hidden shrink-0 sm:block">
                         <ChordDiagram
@@ -2677,7 +2677,7 @@ export default function BeginnerPage({
                         />
                       </div>
                     )}
-                    <div className="h-full max-h-[215px] min-w-0 flex-1">
+                    <div className="h-full max-h-[290px] min-w-0 flex-1">
                       <Fretboard
                         notes={activeNotes}
                         targetIdx={Math.min(cursorIdx, Math.max(0, activeNotes.length - 1))}
@@ -2702,7 +2702,7 @@ export default function BeginnerPage({
                   </div>
 
                   {/* Compact TabStaff Dock (always visible in single viewport) */}
-                  <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/20 px-3 py-1.5">
+                  <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/20 px-3 py-1">
                     {uniqueBars.length > 1 && (
                       <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                         <span className="text-[var(--faint)]">练习范围：</span>

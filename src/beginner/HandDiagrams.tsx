@@ -280,8 +280,10 @@ export function LeftHandDiagram({
     >
       <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
-          <span className="text-sm font-bold text-[var(--text)]">左手实时按弦</span>
-          <span className="rounded-full bg-[rgb(var(--acc)/0.14)] px-2.5 py-0.5 text-xs font-bold text-[rgb(var(--acc))]">
+          <span className={`${compact ? 'text-xs' : 'text-sm'} font-bold text-[var(--text)]`}>左手实时按弦</span>
+          <span
+            className={`rounded-full bg-[rgb(var(--acc)/0.14)] px-2.5 py-0.5 ${compact ? 'text-[11px]' : 'text-xs'} font-bold text-[rgb(var(--acc))]`}
+          >
             {statusPill}
           </span>
         </div>
@@ -290,7 +292,7 @@ export function LeftHandDiagram({
 
       <svg
         viewBox="0 0 420 154"
-        className="mx-auto h-auto w-full select-none overflow-hidden rounded-lg"
+        className={`mx-auto h-auto w-full select-none overflow-hidden rounded-lg ${compact ? 'max-h-[112px]' : 'max-h-[168px]'}`}
         role="img"
         aria-label={`左手实时按弦示意图：琴头在左、琴体在右，当前${statusPill}`}
       >
@@ -502,7 +504,7 @@ export function LeftHandDiagram({
       </svg>
 
       {/* Left-hand 4-finger real-time status strip (no hand image, never covers frets) */}
-      <div className="mt-1.5 grid grid-cols-4 gap-1.5" aria-label="左手四指实时状态">
+      <div className={`${compact ? 'mt-1' : 'mt-1.5'} grid grid-cols-4 gap-1.5`} aria-label="左手四指实时状态">
         {([1, 2, 3, 4] as const).map((fId) => {
           const state = fingerState(fId)
           const contact = fingerContacts.get(fId)
@@ -536,7 +538,7 @@ export function LeftHandDiagram({
               }}
             >
               <span
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white"
+                className={`flex ${compact ? 'h-5 w-5' : 'h-6 w-6'} shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white`}
                 style={{ backgroundColor: state === 'active' || state === 'keep' ? (state === 'keep' ? '#f59e0b' : color) : color, opacity: state === 'idle' ? 0.45 : 1 }}
               >
                 {fId}
@@ -692,8 +694,10 @@ export function RightHandDiagram({
     >
       <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
-          <span className="text-sm font-bold text-[var(--text)]">右手实时拨弦</span>
-          <span className="rounded-full bg-[rgb(var(--acc)/0.14)] px-2.5 py-0.5 text-xs font-bold text-[rgb(var(--acc))]">
+          <span className={`${compact ? 'text-xs' : 'text-sm'} font-bold text-[var(--text)]`}>右手实时拨弦</span>
+          <span
+            className={`rounded-full bg-[rgb(var(--acc)/0.14)] px-2.5 py-0.5 ${compact ? 'text-[11px]' : 'text-xs'} font-bold text-[rgb(var(--acc))]`}
+          >
             {statusPill}
           </span>
         </div>
@@ -702,7 +706,7 @@ export function RightHandDiagram({
 
       <svg
         viewBox="0 0 420 154"
-        className="mx-auto h-auto w-full select-none overflow-hidden rounded-lg"
+        className={`mx-auto h-auto w-full select-none overflow-hidden rounded-lg ${compact ? 'max-h-[112px]' : 'max-h-[168px]'}`}
         role="img"
         aria-label={`右手实时拨弦示意图：琴头在左、琴桥在右，上方6弦最粗、下方1弦最细，当前${statusPill}`}
       >
@@ -871,7 +875,7 @@ export function RightHandDiagram({
 
       {/* Right-hand real-time status strip */}
       {mode === 'fingerstyle' ? (
-        <div className="mt-1.5 grid grid-cols-4 gap-1.5" aria-label="右手四指实时状态">
+        <div className={`${compact ? 'mt-1' : 'mt-1.5'} grid grid-cols-4 gap-1.5`} aria-label="右手四指实时状态">
           {RIGHT_FINGER_META.map((meta) => {
             const isAct = isFingerActive(meta.id)
             const color = RIGHT_FINGER_COLORS[meta.id]
@@ -887,7 +891,7 @@ export function RightHandDiagram({
                 }}
               >
                 <span
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white"
+                  className={`flex ${compact ? 'h-5 w-5' : 'h-6 w-6'} shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white`}
                   style={{ backgroundColor: isAct ? 'rgba(255,255,255,0.28)' : color, opacity: isAct ? 1 : 0.45 }}
                 >
                   {meta.id}
@@ -911,7 +915,7 @@ export function RightHandDiagram({
           })}
         </div>
       ) : (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5" aria-label="右手拨弦动作状态">
+        <div className={`${compact ? 'mt-1' : 'mt-1.5'} flex flex-wrap items-center gap-1.5`} aria-label="右手拨弦动作状态">
           <span
             className="rounded-full px-3 py-1 text-xs font-extrabold text-white"
             style={{ backgroundColor: 'var(--acc-hex)' }}
