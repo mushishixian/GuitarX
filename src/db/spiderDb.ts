@@ -9,6 +9,7 @@ import {
   loadSpiderReportIds,
   saveSpiderReport,
 } from '@/spider/storage'
+import { encodeWavPcm16 } from '@/audio/wav'
 import { isTauriRuntime, tauriInvoke } from './runtime'
 
 export type SpiderDbBackend = 'rust-sqlite' | 'sqlite' | 'localstorage'
@@ -220,6 +221,101 @@ export async function clearSpiderRuns(): Promise<number> {
   const count = loadSpiderHistory().length
   clearSpiderHistory()
   return count
+}
+
+/** Metadata persisted next to a raw Spider Walk `.wav` take (see offline analyzer). */
+export interface SpiderRecordingMeta {
+  runId?: string
+  savedAt?: number
+  mode?: string
+  bpm?: number
+  actualBpm?: number | null
+  score?: number
+  grade?: string
+  sampleRate?: number
+  durationSec?: number
+  takeStartAudioSec?: number | null
+  latencyOffsetMs?: number
+  noiseFloor?: number
+  gain?: number
+  channelMode?: string
+  deviceLabel?: string | null
+  config?: unknown
+  noteOffsetsSec?: Array<number | null>
+  rows?: unknown
+  freeEvents?: unknown
+  attempts?: unknown
+  [key: string]: unknown
+}
+
+export interface SpiderRecordingSaveInput {
+  runId: string
+  samples: Float32Array
+  sampleRate: number
+  meta?: SpiderRecordingMeta
+}
+
+export interface SpiderRecordingSaveResult {
+  ok: boolean
+  runId?: string
+}
+
+/**
+ * Best-effort upload of one raw take: binary WAV first, then its JSON
+ * metadata companion (server keeps the newest 3 runs + `latest.*`).
+ * Never throws into the UI — any network/404/encoding failure resolves
+ * to `{ ok: false }` (e.g. static hosting or the Tauri shell, where the
+ * Vite `/api/db/` routes do not exist).
+ */
+export async function saveSpiderRecording(
+  input: SpiderRecordingSaveInput,
+): Promise<SpiderRecordingSaveResult> {
+  const { runId, samples, sampleRate } = input
+  if (!runId || !samples || samples.length === 0 || !(sampleRate > 0)) {
+    return { ok: false }
+  }
+  try {
+    const wavBytes = encodeWavPcm16(samples, sampleRate)
+    const wavResp = await fetch(
+      `/api/db/spider/recordings/wav?runId=${encodeURIComponent(runId)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/wav' },
+        body: wavBytes,
+      },
+    )
+    if (!wavResp.ok) {
+      console.warn(`[spiderDb] 录音 WAV 上传失败 (${wavResp.status})，runId=${runId}`)
+      return { ok: false }
+    }
+  } catch (err) {
+    console.warn('[spiderDb] 录音 WAV 上传失败（无录音后端）', err)
+    return { ok: false }
+  }
+
+  const meta: SpiderRecordingMeta = {
+    ...(input.meta ?? {}),
+    runId,
+    savedAt: input.meta?.savedAt ?? Date.now(),
+    sampleRate: input.meta?.sampleRate ?? sampleRate,
+    durationSec: input.meta?.durationSec ?? samples.length / sampleRate,
+  }
+  try {
+    const metaResp = await fetch('/api/db/spider/recordings/meta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runId, meta }),
+    })
+    if (!metaResp.ok) {
+      console.warn(`[spiderDb] 录音元数据上传失败 (${metaResp.status})，runId=${runId}`)
+      return { ok: false }
+    }
+  } catch (err) {
+    console.warn('[spiderDb] 录音元数据上传失败（无录音后端）', err)
+    return { ok: false }
+  }
+
+  return { ok: true, runId }
 }
 
 /** Bulk-import legacy localStorage runs/reports. Returns rows actually imported. */

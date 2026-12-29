@@ -65,6 +65,39 @@ function renderBuzzyPluck(buf, startSec, midi, { level = 0.25, durSec = 0.7, buz
   }
 }
 
+// Clean bright wound-string pluck: rich 2f-8f harmonics over a slowly
+// decaying body, plus a sharp pick-noise transient that inflates the early
+// peak/HF energy for the first tens of ms and then decays away.
+function renderBrightWoundPluck(buf, startSec, midi, { level = 0.25, durSec = 1.15 } = {}) {
+  const f = freqOf(midi)
+  const startIdx = Math.round(startSec * SR)
+  const len = Math.round(durSec * SR)
+  const harmonics = [
+    [1, 1],
+    [2, 0.75],
+    [3, 0.55],
+    [4, 0.42],
+    [5, 0.32],
+    [6, 0.24],
+    [7, 0.17],
+    [8, 0.12],
+  ]
+  let seed = 4242
+  for (let i = 0; i < len && startIdx + i < buf.length; i++) {
+    const t = i / SR
+    const attack = Math.min(1, t / 0.0015)
+    const decay = Math.exp(-t * 2.2)
+    let s = 0
+    for (const [h, g] of harmonics) s += g * Math.sin(2 * Math.PI * f * h * t)
+    buf[startIdx + i] += level * attack * decay * s * 0.7
+    if (t < 0.12) {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      const white = (seed / 0xffffffff) * 2 - 1
+      buf[startIdx + i] += level * 0.55 * Math.exp(-t * 38) * white * 0.7
+    }
+  }
+}
+
 function runTracker(buf, expectedMidi) {
   const ends = []
   const tracker = new RealtimeGuitarTracker({
@@ -91,6 +124,15 @@ console.log('== RealtimeGuitarTracker: fret buzz vs clean pluck ==')
   renderBuzzyPluck(buzzBuf, 0.1, 50, { buzzAmp: 0.55 })
   const buzzEnds = runTracker(buzzBuf, 50)
   check('buzzy D3 has high buzzRatio >= 0.25', buzzEnds.length === 1 && buzzEnds[0].buzzRatio >= 0.25, JSON.stringify(buzzEnds))
+}
+
+console.log('== RealtimeGuitarTracker: clean bright wound F2 (rich harmonics + sharp transient) ==')
+{
+  const buf = new Float32Array(Math.round(1.5 * SR))
+  renderBrightWoundPluck(buf, 0.1, 41) // F2, wound string
+  const ends = runTracker(buf, 41)
+  check('clean bright wound F2 has low buzzRatio < 0.15', ends.length === 1 && ends[0].buzzRatio < 0.15, JSON.stringify(ends))
+  check('clean bright wound F2 sustain not truncated early (sustainMs > 750)', ends.length === 1 && ends[0].sustainMs > 750, JSON.stringify(ends))
 }
 
 console.log('== RealtimeGuitarTracker: unmuted 6th-string E2 bleed ==')

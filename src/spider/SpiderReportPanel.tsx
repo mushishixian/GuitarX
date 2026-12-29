@@ -37,6 +37,11 @@ interface SpiderReportPanelProps {
   canReplayTake?: boolean
   replayingTake?: boolean
   onToggleReplayTake?: () => void
+  /** Per-note offset (sec) inside the buffered take, indexed by row `idx`; null = no audio. */
+  noteAudioOffsetsSec?: Array<number | null>
+  replayingRowIdx?: number | null
+  onPlayNoteSlice?: (rowIdx: number, offsetSec: number) => void
+  recordingSaved?: boolean
   inline?: boolean
   activeDrill?: { criteria: DrillAcceptanceCriteria; result?: DrillEvaluationResult | null } | null
   onExitDrill?: () => void
@@ -70,6 +75,10 @@ export default function SpiderReportPanel({
   canReplayTake = false,
   replayingTake = false,
   onToggleReplayTake,
+  noteAudioOffsetsSec,
+  replayingRowIdx = null,
+  onPlayNoteSlice,
+  recordingSaved = false,
   inline = false,
   activeDrill,
   onExitDrill,
@@ -96,6 +105,49 @@ export default function SpiderReportPanel({
     () => report.rows.filter((r) => r.noiseFlag === 'bleed'),
     [report.rows],
   )
+  const mutedRows = useMemo(
+    () => report.rows.filter((r) => r.noiseFlag === 'muted'),
+    [report.rows],
+  )
+
+  // Compact per-note audio chip: clickable slice playback when the buffered
+  // take covers this report and the row has an offset, static pill otherwise.
+  const renderNoteChip = (r: EvalReport['rows'][number], extra?: string) => {
+    const label =
+      r.stringIdx !== undefined && r.fret !== undefined
+        ? `${6 - r.stringIdx}弦${r.fret}品${extra ?? ''}`
+        : `${r.label}${extra ?? ''}`
+    const offset = noteAudioOffsetsSec?.[r.idx]
+    const playable = canReplayTake && onPlayNoteSlice && offset != null
+    const playing = replayingRowIdx === r.idx
+    const chipCls =
+      'inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[11px] font-medium tabular-nums'
+    if (!playable) {
+      return (
+        <span
+          key={r.idx}
+          className={`${chipCls} border-[var(--border)] bg-[var(--sunken)] text-[var(--faint)]`}
+        >
+          {label}
+        </span>
+      )
+    }
+    return (
+      <button
+        key={r.idx}
+        type="button"
+        onClick={() => onPlayNoteSlice(r.idx, offset)}
+        title={`试听这一音：${label}`}
+        className={`${chipCls} transition-colors ${
+          playing
+            ? 'border-[rgb(var(--acc))] bg-[rgb(var(--acc)/0.15)] text-[rgb(var(--acc))]'
+            : 'border-[var(--border)] bg-[var(--sunken)] text-[var(--muted)] hover:border-[rgb(var(--acc)/0.6)] hover:text-[rgb(var(--acc))]'
+        }`}
+      >
+        {playing ? '■' : '▶'} {label}
+      </button>
+    )
+  }
 
   const bestScore = history.length
     ? Math.max(...history.map((h) => h.score), report.overallScore)
@@ -179,6 +231,7 @@ export default function SpiderReportPanel({
 
           <div className="flex flex-wrap items-center gap-2">
             {canReplayTake && onToggleReplayTake && (
+              <>
               <button
                 type="button"
                 onClick={onToggleReplayTake}
@@ -195,6 +248,15 @@ export default function SpiderReportPanel({
                 )}
                 <span>{replayingTake ? '停止回放' : '回放刚才'}</span>
               </button>
+              {recordingSaved && (
+                <span
+                  className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-300"
+                  title="本轮原始录音已自动保存（data/recordings/latest.wav）"
+                >
+                  已存 .wav
+                </span>
+              )}
+              </>
             )}
             <button
               type="button"
@@ -340,8 +402,8 @@ export default function SpiderReportPanel({
                 {buzzCount} 处
               </span>
               {buzzRows.length > 0 && (
-                <span className="mt-1 block truncate text-xs text-[var(--faint)]">
-                  {buzzRows.slice(0, 4).map((r) => `${6 - (r.stringIdx ?? 0)}弦${r.fret ?? ''}品`).join('、')}
+                <span className="mt-1.5 flex flex-wrap gap-1.5">
+                  {buzzRows.slice(0, 6).map((r) => renderNoteChip(r))}
                 </span>
               )}
             </div>
@@ -351,11 +413,12 @@ export default function SpiderReportPanel({
                 {bleedCount} 处
               </span>
               {bleedRows.length > 0 && (
-                <span className="mt-1 block truncate text-xs text-[var(--faint)]">
+                <span className="mt-1.5 flex flex-wrap gap-1.5">
                   {bleedRows
-                    .slice(0, 3)
-                    .map((r) => `${6 - (r.stringIdx ?? 0)}弦${r.fret ?? ''}品(${r.bleedMidi ? midiToNoteName(r.bleedMidi) : '余音'})`)
-                    .join('、')}
+                    .slice(0, 6)
+                    .map((r) =>
+                      renderNoteChip(r, `(${r.bleedMidi ? midiToNoteName(r.bleedMidi) : '余音'})`),
+                    )}
                 </span>
               )}
             </div>
@@ -367,6 +430,11 @@ export default function SpiderReportPanel({
               <span className="mt-1 block text-xs text-[var(--faint)]">
                 平均杂音比 {Math.round((spiderMetrics?.avgBuzzRatio ?? 0) * 100)}%
               </span>
+              {mutedRows.length > 0 && (
+                <span className="mt-1.5 flex flex-wrap gap-1.5">
+                  {mutedRows.slice(0, 6).map((r) => renderNoteChip(r))}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -570,16 +638,27 @@ export default function SpiderReportPanel({
                               : r.noiseFlag === 'clean'
                                 ? 'bg-emerald-500'
                                 : 'bg-[var(--ghost)]'
+                      const sliceOffset = noteAudioOffsetsSec?.[r.idx]
+                      const playable =
+                        canReplayTake && onPlayNoteSlice && sliceOffset != null
+                      const playing = replayingRowIdx === r.idx
                       return (
                         <div
                           key={r.idx}
+                          onClick={
+                            playable
+                              ? () => onPlayNoteSlice(r.idx, sliceOffset)
+                              : undefined
+                          }
                           className={`relative flex h-full w-7 shrink-0 flex-col items-center justify-end sm:w-8 ${
                             r.isBoundary ? 'border-l border-dashed border-[rgb(var(--acc)/0.55)] pl-1' : ''
-                          }`}
-                          title={`#${r.idx + 1} ${6 - (r.stringIdx ?? 0)}弦${r.fret ?? ''}品 (${r.finger}) · ${r.noiseFlag} · 偏差 ${r.timingOffsetMs ?? '--'}ms · 音量 ${r.relDb ?? '--'}dB`}
+                          } ${playable ? 'cursor-pointer' : ''}`}
+                          title={`#${r.idx + 1} ${6 - (r.stringIdx ?? 0)}弦${r.fret ?? ''}品 (${r.finger}) · ${r.noiseFlag} · 偏差 ${r.timingOffsetMs ?? '--'}ms · 音量 ${r.relDb ?? '--'}dB${playable ? ' · 点击试听这一音' : ''}`}
                         >
                           <span
-                            className={`absolute left-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full ${color}`}
+                            className={`absolute left-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform ${color} ${
+                              playing ? 'ring-2 ring-[rgb(var(--acc))] scale-125' : ''
+                            } ${playable && !playing ? 'hover:scale-125' : ''}`}
                             style={{ top: `${50 - pct}%` }}
                           />
                           <span className="text-xs text-[var(--faint)] tabular-nums">{r.label}</span>

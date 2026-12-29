@@ -16,6 +16,9 @@ import {
   saveDefaultInputDevice,
 } from '@/beginner/storage'
 import AppSelect from '@/components/AppSelect'
+import PickupCalibrationWizard from '@/components/PickupCalibrationWizard'
+import type { PickupCalibrationProfile } from '@/audio/pickupCalibration'
+import { loadCachedPickupProfile, loadPickupProfile } from '@/db/pickupProfileDb'
 
 const OPEN_STRINGS = [
   { midi: 40, label: '6弦 E2' },
@@ -112,6 +115,10 @@ export default function AudioDebugPage() {
   const [pitch, setPitch] = useState<PitchResult | null>(null)
   const [sensitivity, setSensitivity] = useState(75)
   const [trackInfo, setTrackInfo] = useState<string | null>(null)
+  const [pickupProfile, setPickupProfile] = useState<PickupCalibrationProfile | null>(
+    () => loadCachedPickupProfile(),
+  )
+  const [inputDeviceLabel, setInputDeviceLabel] = useState('')
 
   const captureGenRef = useRef(0)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -137,6 +144,16 @@ export default function AudioDebugPage() {
   useEffect(() => {
     sensitivityRef.current = sensitivity
   }, [sensitivity])
+
+  useEffect(() => {
+    let cancelled = false
+    void loadPickupProfile().then((p) => {
+      if (!cancelled && p) setPickupProfile(p)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -174,34 +191,40 @@ export default function AudioDebugPage() {
     }
   }, [])
 
-  const startCapture = useCallback(async (devOverride?: string) => {
+  const startCapture = useCallback(async (devOverride?: string): Promise<GuitarInputHandle | null> => {
     setError(null)
     stopCapture()
     const gen = captureGenRef.current
     const targetDev = devOverride !== undefined ? devOverride : (selectedId || defaultDeviceId)
     let handle: GuitarInputHandle
     try {
-      handle = await startGuitarInput(targetDev || undefined)
+      handle = await startGuitarInput(targetDev || undefined, {
+        channelMode: prefs.channelMode,
+        gain: prefs.gain,
+        highPassHz: 60,
+        enableWorklet: true,
+      })
     } catch (e) {
-      if (gen !== captureGenRef.current) return
+      if (gen !== captureGenRef.current) return null
       const gone =
         e instanceof DOMException &&
         (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')
       if (gone && defaultDeviceId && targetDev === defaultDeviceId) {
         setError(formatMissingDefaultMicError(defaultDeviceLabel))
-        return
+        return null
       }
       setError(formatError(e))
-      return
+      return null
     }
     if (gen !== captureGenRef.current) {
       handle.stop()
-      return
+      return null
     }
     handleRef.current = handle
     setRunning(true)
 
     const track = handle.stream.getAudioTracks()[0]
+    setInputDeviceLabel(track?.label ?? '')
     const settings = track?.getSettings()
     setTrackInfo(
       `采样率 ${handle.sampleRate} Hz · 声道 ${settings?.channelCount ?? '?'} · 设备 ${track?.label || '未知'} · ctx ${handle.context.state}`,
@@ -348,7 +371,8 @@ export default function AudioDebugPage() {
       }
     }
     rafRef.current = requestAnimationFrame(draw)
-  }, [selectedId, defaultDeviceId, defaultDeviceLabel, refreshDevices, stopCapture])
+    return handle
+  }, [prefs, selectedId, defaultDeviceId, defaultDeviceLabel, refreshDevices, stopCapture])
 
   const nearestString = pitch
     ? (OPEN_STRINGS.find((s) => s.midi === pitch.midi)?.label ?? '—（非空弦音）')
@@ -569,6 +593,16 @@ export default function AudioDebugPage() {
               <span className="text-emerald-600 dark:text-emerald-300">{nearestString}</span>
             </p>
           </section>
+
+          <PickupCalibrationWizard
+            variant="card"
+            profile={pickupProfile}
+            getHandle={() => handleRef.current}
+            ensureHandle={() => startCapture()}
+            deviceLabel={inputDeviceLabel || undefined}
+            onSaved={(p) => setPickupProfile(p)}
+            onCleared={() => setPickupProfile(null)}
+          />
 
           <section className={panel}>
             <h2 className="font-semibold">硬件检查清单</h2>

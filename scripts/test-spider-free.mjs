@@ -224,6 +224,46 @@ console.log('== solveOptimalFretPath: global Viterbi vs greedy traps ==')
   const dark = solveOptimalFretPath([52], { brightnesses: [0.15] })[0]
   const bright = solveOptimalFretPath([52], { brightnesses: [0.85] })[0]
   check('brightness prior flips near-tie: dark 52 -> 6弦12品, bright 52 -> 4弦2品', dark?.stringIdx === 0 && dark?.fret === 12 && bright?.stringIdx === 2 && bright?.fret === 2, `dark=${fmt([dark])} bright=${fmt([bright])}`)
+
+  // Real-user regression: crossing inside the same 4-fret hand box
+  // (6弦4品 -> 5弦1品) must not be charged as a 3-fret position jump, or the
+  // whole 5弦1-4品 leg gets misread as a slide up the 6th string (6弦6-9品).
+  const boxCross = solveOptimalFretPath([41, 42, 43, 44, 46, 47, 48, 49])
+  check(
+    '4-fret box [41..44,46..49] solved as 6弦1-4品 -> 5弦1-4品 (not 6弦6-9品 slide)',
+    boxCross.slice(0, 4).every((p) => p?.stringIdx === 0) &&
+      boxCross.slice(0, 4).map((p) => p?.fret).join(',') === '1,2,3,4' &&
+      boxCross.slice(4).every((p) => p?.stringIdx === 1) &&
+      boxCross.slice(4).map((p) => p?.fret).join(',') === '1,2,3,4',
+    fmt(boxCross),
+  )
+  check('4-fret box: 5弦1-4品 not flagged ambiguous', boxCross.slice(4).every((p) => p !== null && !p.ambiguous), fmt(boxCross))
+
+  // 5-8品把位：跨弦落地段必须落在 5弦5-8品 (not a slide up the 6th string).
+  const boxCross58 = solveOptimalFretPath([45, 46, 47, 48, 50, 51, 52, 53])
+  check(
+    '5-8品把位 [45..48,50..53] crosses to 5弦5-8品',
+    boxCross58.slice(4).every((p) => p?.stringIdx === 1) &&
+      boxCross58.slice(4).map((p) => p?.fret).join(',') === '5,6,7,8',
+    fmt(boxCross58),
+  )
+
+  // Realtime greedy must apply the same hand-box discount: anchored at
+  // 6弦4品, MIDI 46 is 5弦1品, not a slide to 6弦6品.
+  const greedyBox = inferFretPosition(46, { stringIdx: 0, fret: 4 })
+  check('realtime greedy: 46 anchored at 6弦4品 -> 5弦1品', greedyBox?.stringIdx === 1 && greedyBox?.fret === 1, JSON.stringify(greedyBox))
+
+  // Full 6-string 1-2-3-4 crawl (24 notes): the Viterbi path must restore
+  // 6弦1-4 -> 5弦1-4 -> 4弦1-4 -> 3弦1-4 -> 2弦1-4 -> 1弦1-4 exactly.
+  const fullCrawl = solveOptimalFretPath([
+    41, 42, 43, 44, 46, 47, 48, 49, 51, 52, 53, 54, 56, 57, 58, 59, 60, 61, 62, 63, 65, 66, 67, 68,
+  ])
+  check(
+    'full 24-note crawl [41..44,46..49,51..54,56..59,60..63,65..68] solved as 6弦1-4 -> 1弦1-4',
+    fullCrawl.length === 24 &&
+      fullCrawl.every((p, i) => p?.stringIdx === Math.floor(i / 4) && p?.fret === (i % 4) + 1),
+    fmt(fullCrawl),
+  )
 }
 
 console.log('== evaluateFreeSpiderCrawl: Viterbi backfill corrects greedy realtime guesses ==')
@@ -302,6 +342,18 @@ console.log('== RealtimeGuitarTracker free mode: wound-string octave fold, no mi
   check('free: harmonicRatio measured on onset (0..1)', typeof legitE3[0]?.harmonicRatio === 'number' && legitE3[0].harmonicRatio >= 0 && legitE3[0].harmonicRatio <= 1, String(legitE3[0]?.harmonicRatio))
   const legitE4 = trackFree(synth(64, NORMAL))
   check('free: legit E4 (64) not folded down', legitE4.length === 1 && legitE4[0].midi === 64, JSON.stringify(legitE4.map((e) => e.midi)))
+  // Real-user regression: 2弦 C#4/D4/D#4 (61/62/63) picking up body resonance
+  // at freq/2 (25% amplitude sub-octave) must NOT be octave-folded to
+  // 49/50/51 — the free-crawl fold is capped at midi <= 59 (wound E2..B2
+  // 2nd harmonics only).
+  for (const m of [61, 62, 63]) {
+    const resonant = trackFree(synth(m, [[0.5, 0.25], ...NORMAL]))
+    check(`free: 2弦 midi ${m} with 25% freq/2 body resonance stays ${m} (not folded to ${m - 12})`, resonant.length === 1 && resonant[0].midi === m, JSON.stringify(resonant.map((e) => e.midi)))
+  }
+  // High register (>= C5) no longer takes the single-frame fast commit, but
+  // a sustained legit tone still commits via twoAgree.
+  const legitC5 = trackFree(synth(72, NORMAL))
+  check('free: legit C5 (72) still commits as 72 (via twoAgree)', legitC5.length === 1 && legitC5[0].midi === 72, JSON.stringify(legitC5.map((e) => e.midi)))
   // Wound tone whose 2nd harmonic dominates enough for pitchy to jump +12st;
   // the Goertzel sub-octave probe must fold it back to the true fundamental.
   const woundE2 = trackFree(synth(40, [[1, 0.18], [2, 1.0], [3, 0.1]]))
@@ -316,6 +368,213 @@ console.log('== RealtimeGuitarTracker free mode: wound-string octave fold, no mi
   // Expected-midi path untouched: legit E4 while expecting E4 stays E4.
   const expectedE4 = trackFree(synth(64, NORMAL), 64)
   check('expectedMidi path unchanged: E4 stays 64', expectedE4.length === 1 && expectedE4[0].midi === 64, JSON.stringify(expectedE4.map((e) => e.midi)))
+
+  // Real silent-guitar piezo regressions:
+  // 1) 4th-string E3/F3/F#3 (52/53/54) with sharp attack transient must NOT
+  //    octave-fold from onset-step leakage and must have zero false bleed.
+  function synthPiezoPluck(midi, { level = 0.22 } = {}) {
+    const f = freqOf(midi)
+    const buf = new Float32Array(Math.round(1.0 * SR))
+    const start = Math.round(0.2 * SR)
+    let seed = 9001 + midi
+    for (let i = 0; i < Math.round(0.55 * SR); i++) {
+      const t = i / SR
+      const attack = Math.min(1, t / 0.001)
+      const decay = Math.exp(-t * 3.0)
+      let s =
+        Math.sin(2 * Math.PI * f * t) +
+        1.1 * Math.sin(2 * Math.PI * f * 2 * t) +
+        0.75 * Math.sin(2 * Math.PI * f * 3 * t)
+      if (t < 0.03) {
+        seed = (seed * 1664525 + 1013904223) >>> 0
+        const white = (seed / 0xffffffff) * 2 - 1
+        s += 1.4 * Math.exp(-t * 90) * white
+      }
+      buf[start + i] = level * attack * decay * s * 0.45
+    }
+    return buf
+  }
+  function trackFreeWithFinalize(buf) {
+    const onsets = []
+    const ends = []
+    const tracker = new RealtimeGuitarTracker({
+      noiseFloor: 0.004,
+      onOnset: (e) => onsets.push(e),
+      onFinalize: (e) => ends.push(e),
+    })
+    tracker.setExpectedMidi(null)
+    for (let pos = 0; pos < buf.length; pos += 256) {
+      const end = Math.min(buf.length, pos + 256)
+      tracker.processBlock(buf.subarray(pos, end), SR, end / SR)
+    }
+    tracker.flush(buf.length / SR)
+    return { onsets, ends }
+  }
+  for (const m of [52, 53, 54]) {
+    const { onsets, ends } = trackFreeWithFinalize(synthPiezoPluck(m))
+    check(
+      `free piezo 4弦 midi ${m}: no false octave-fold and no false bleed`,
+      onsets.length === 1 && onsets[0].midi === m && !onsets[0].octaveFolded && ends.length === 1 && ends[0].bleedRatio < 0.15,
+      JSON.stringify({ onsets: onsets.map((o) => [o.midi, o.octaveFolded]), bleed: ends[0]?.bleedRatio }),
+    )
+  }
+  // 2) Clean low G2 (43) with sharp piezo pick click must not trigger false bleed.
+  {
+    const { onsets, ends } = trackFreeWithFinalize(synthPiezoPluck(43))
+    check(
+      'free piezo 6弦 G2 (43): sharp pick click does not trigger false bleed',
+      onsets.length === 1 && onsets[0].midi === 43 && ends.length === 1 && ends[0].bleedRatio < 0.2,
+      JSON.stringify({ midi: onsets[0]?.midi, bleed: ends[0]?.bleedRatio, bleedMidi: ends[0]?.bleedMidi }),
+    )
+  }
+  // 3) Sliding 1-2-3-4 up 1st string (1弦4-7 -> 1弦5-8) must stay on 1弦 instead
+  //    of jumping to 2弦10-13品.
+  {
+    const slide1 = solveOptimalFretPath([68, 69, 70, 71, 69, 70, 71, 72])
+    check(
+      'sliding 1st-string crawl [68..71,69..72] stays on 1弦4-7 -> 1弦5-8 (not 2弦10-13)',
+      slide1.every((p) => p?.stringIdx === 5) && slide1.map((p) => p?.fret).join(',') === '4,5,6,7,5,6,7,8',
+      JSON.stringify(slide1.map((p) => (p ? `${6 - p.stringIdx}弦${p.fret}品` : null))),
+    )
+  }
+  // 4) Steady-body pitch refinement: a pluck with a +25c attack-tension spike
+  //    that settles to +5c in the steady body must report steadyCents near +5c
+  //    (not stuck at the +25c onset spike), and exact offsets across E2..C5
+  //    must be accurate within ±1c.
+  {
+    const fNom = freqOf(60) // C4
+    const buf = new Float32Array(Math.round(0.8 * SR))
+    const start = Math.round(0.15 * SR)
+    let phase = 0
+    for (let i = 0; i < Math.round(0.5 * SR); i++) {
+      const t = i / SR
+      // Pitch starts +25c sharp at pluck and decays exponentially to +5c steady.
+      const centsNow = 5 + 20 * Math.exp(-t / 0.018)
+      const f = fNom * Math.pow(2, centsNow / 1200)
+      phase += (2 * Math.PI * f) / SR
+      const env = Math.min(1, t / 0.002) * Math.exp(-t * 2.2)
+      buf[start + i] = 0.22 * env * (Math.sin(phase) + 0.7 * Math.sin(2 * phase) + 0.3 * Math.sin(3 * phase))
+    }
+    const { onsets, ends } = trackFreeWithFinalize(buf)
+    check(
+      'steadyCents removes +25c pluck-attack spike and settles to ~+5c (±2c)',
+      onsets.length === 1 &&
+        ends.length === 1 &&
+        typeof ends[0].steadyCents === 'number' &&
+        Math.abs(ends[0].steadyCents - 5) <= 2,
+      JSON.stringify({ onsetCents: onsets[0]?.cents, steadyCents: ends[0]?.steadyCents }),
+    )
+  }
+  {
+    let maxErr = 0
+    for (const [m, trueC] of [
+      [40, -18],
+      [45, 0],
+      [50, 12],
+      [55, -7],
+      [59, 22],
+      [64, -28],
+      [72, 9],
+    ]) {
+      const f = freqOf(m) * Math.pow(2, trueC / 1200)
+      const buf = new Float32Array(Math.round(0.7 * SR))
+      const start = Math.round(0.12 * SR)
+      for (let i = 0; i < Math.round(0.45 * SR); i++) {
+        const t = i / SR
+        const env = Math.min(1, t / 0.002) * Math.exp(-t * 2.2)
+        buf[start + i] = 0.22 * env * (Math.sin(2 * Math.PI * f * t) + 0.8 * Math.sin(4 * Math.PI * f * t))
+      }
+      const { ends } = trackFreeWithFinalize(buf)
+      const est = ends[0]?.steadyCents
+      if (typeof est !== 'number') maxErr = 999
+      else maxErr = Math.max(maxErr, Math.abs(est - trueC))
+    }
+    check('steadyCents accurate within ±1c across E2..C5 (-28c..+22c)', maxErr <= 1, `maxErr=${maxErr}c`)
+  }
+  // 5) Real-user regression: faint sympathetic open-string hum (-45dB E2,
+  //    rms ~0.006) crossing noiseFloor=0.004 ~45ms before a real -16dB E3
+  //    pluck must NOT swallow the real E3 into a fake E2 with bleed=1.00.
+  {
+    const buf = new Float32Array(Math.round(1.0 * SR))
+    const fHum = freqOf(40) // E2 sympathetic whisper
+    const fReal = freqOf(52) // E3 real pluck 45ms later
+    const humStart = Math.round(0.15 * SR)
+    const realStart = Math.round(0.195 * SR)
+    for (let i = 0; i < Math.round(0.12 * SR); i++) {
+      const t = i / SR
+      buf[humStart + i] += 0.0075 * Math.min(1, t / 0.005) * Math.sin(2 * Math.PI * fHum * t)
+    }
+    for (let i = 0; i < Math.round(0.55 * SR); i++) {
+      const t = i / SR
+      const env = Math.min(1, t / 0.002) * Math.exp(-t * 2.5)
+      buf[realStart + i] += 0.22 * env * (Math.sin(2 * Math.PI * fReal * t) + 0.8 * Math.sin(4 * Math.PI * fReal * t))
+    }
+    const { onsets, ends } = trackFreeWithFinalize(buf)
+    const realOnset = onsets.find((o) => o.peakDb > -25)
+    const realEnd = realOnset ? ends.find((e) => e.id === realOnset.id) : null
+    check(
+      'whisper pre-trigger rescue: -45dB E2 hum 45ms before real E3 pluck -> real E3 detected cleanly (bleed < 0.15)',
+      Boolean(realOnset && realEnd) && realOnset.midi === 52 && realEnd.bleedRatio < 0.15,
+      JSON.stringify({ onsets: onsets.map((o) => [o.midi, Math.round(o.peakDb)]), ends: ends.map((e) => [e.id, e.bleedRatio]) }),
+    )
+  }
+}
+
+console.log('== evaluateFreeSpiderCrawl: ambient ghost filter (real-user regression) ==')
+{
+  seqId = 0
+  const normalMidis = [41, 42, 43, 44, 46, 47, 48, 49]
+  const normalDbs = [-16, -17, -18, -19, -20, -17, -18, -19]
+  const events = [
+    // Touches before the take: -42 dB muted thud, -39 dB string graze.
+    makeEvent({ midi: null, clarity: 0.5, sustainMs: 80, peakDb: -42, onsetTimeSec: 0.2, flag: 'muted' }),
+    makeEvent({ midi: 41, clarity: 0.6, sustainMs: 120, peakDb: -39, onsetTimeSec: 0.6 }),
+    ...normalMidis.map((midi, i) =>
+      makeEvent({
+        midi,
+        stringIdx: i < 4 ? 0 : 1,
+        fret: (i % 4) + 1,
+        peakDb: normalDbs[i],
+        onsetTimeSec: 1 + i * 0.5,
+      }),
+    ),
+    // Mid-run release spike (-47 dB, 19ms) and end mouse click (-48 dB, 3ms).
+    makeEvent({ midi: 47, clarity: 0.7, sustainMs: 19, peakDb: -47, onsetTimeSec: 2.75 }),
+    makeEvent({ midi: null, clarity: 0.4, sustainMs: 3, peakDb: -48, onsetTimeSec: 5.0, flag: 'muted' }),
+  ]
+  const report = evaluateFreeSpiderCrawl(events, { targetBpm: 72 })
+  check('ghost filter: touches/spike/click removed (total 8, muted 0)', report.totalNotes === 8 && report.mutedNotes === 0, JSON.stringify({ total: report.totalNotes, muted: report.mutedNotes }))
+  const dynamics = report.dimensions.find((d) => d.key === 'dynamics')
+  check('ghost filter: dynamics not destroyed (dynamics >= 80, levelStdDb < 3)', dynamics !== undefined && dynamics.score >= 80 && report.metrics.kind === 'spider' && report.metrics.levelStdDb !== null && report.metrics.levelStdDb < 3, JSON.stringify({ dynamics: dynamics?.score, levelStdDb: report.metrics.kind === 'spider' ? report.metrics.levelStdDb : null }))
+}
+
+console.log('== evaluateFreeSpiderCrawl: rhythm steady CV (no double-count) + sustain cap ==')
+{
+  // Steady 1100ms IOIs (~55 BPM) with two 2600ms string-crossing stalls:
+  // rhythm must stay > 50 (never zeroed by CV + stall double-count) while
+  // both stalls are still reported in coaching.
+  seqId = 0
+  const midis = [41, 42, 43, 44, 46, 47, 48, 49, 51, 52, 53, 54]
+  const ioisMs = [1100, 1100, 1100, 2600, 1100, 1100, 1100, 2600, 1100, 1100, 1100]
+  const times = [0]
+  for (const ioi of ioisMs) times.push(times[times.length - 1] + ioi / 1000)
+  const stallEvents = midis.map((midi, i) =>
+    makeEvent({ midi, peakDb: -18, sustainMs: 600, onsetTimeSec: times[i] }),
+  )
+  const stallReport = evaluateFreeSpiderCrawl(stallEvents, { targetBpm: 55 })
+  const timing = stallReport.dimensions.find((d) => d.key === 'timing')
+  check('rhythm: steady 1100ms + 2x2600ms stalls -> timing > 50 (not zeroed)', timing !== undefined && timing.score > 50, JSON.stringify({ timing: timing?.score, detail: timing?.detail }))
+  check('rhythm: steady-state ioiCvPct stays low despite stalls', stallReport.metrics.kind === 'spider' && stallReport.metrics.ioiCvPct !== null && stallReport.metrics.ioiCvPct < 5, JSON.stringify(stallReport.metrics.kind === 'spider' ? stallReport.metrics.ioiCvPct : null))
+  check('rhythm: both stalls still reported in coaching', stallReport.coaching.some((c) => c.includes('节奏卡顿 2 处')), JSON.stringify(stallReport.coaching))
+
+  // Slow tempo: 52 BPM (IOI 1150ms) with only 520ms of ring per note; the
+  // sustain denominator cap (700ms) keeps avgSustainRatio >= 0.7.
+  seqId = 0
+  const slowEvents = [41, 42, 43, 44, 46, 47, 48, 49].map((midi, i) =>
+    makeEvent({ midi, peakDb: -18, sustainMs: 520, onsetTimeSec: i * 1.15 }),
+  )
+  const slowReport = evaluateFreeSpiderCrawl(slowEvents, { targetBpm: 52 })
+  check('slow sustain: 520ms ring at 52 BPM -> avgSustainRatio >= 0.7 (denominator capped 700ms)', slowReport.metrics.kind === 'spider' && slowReport.metrics.avgSustainRatio !== null && slowReport.metrics.avgSustainRatio >= 0.7, JSON.stringify(slowReport.metrics.kind === 'spider' ? slowReport.metrics.avgSustainRatio : null))
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

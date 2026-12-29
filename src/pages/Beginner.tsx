@@ -103,6 +103,8 @@ import {
   saveSwitchBest,
   type EvalHistoryItem,
 } from '@/beginner/storage'
+import type { PickupCalibrationProfile } from '@/audio/pickupCalibration'
+import { loadCachedPickupProfile, loadPickupProfile } from '@/db/pickupProfileDb'
 
 const PASS_CENTS = 35
 
@@ -217,6 +219,9 @@ export default function BeginnerPage({
   const [liveChordPcs, setLiveChordPcs] = useState<number[]>([])
   const [calibrating, setCalibrating] = useState<boolean>(false)
   const [latencyCalibHits, setLatencyCalibHits] = useState<number | null>(null)
+  const [pickupProfile, setPickupProfile] = useState<PickupCalibrationProfile | null>(
+    () => loadCachedPickupProfile(),
+  )
 
   const lessonIdx = LESSONS.findIndex((l) => l.id === selectedLessonId)
   const lesson = lessonIdx >= 0 ? LESSONS[lessonIdx] : LESSONS[0]
@@ -284,6 +289,7 @@ export default function BeginnerPage({
   const handleRef = useRef<GuitarInputHandle | null>(null)
   const unsubscribeFramesRef = useRef<(() => void) | null>(null)
   const trackerRef = useRef<RealtimeGuitarTracker | null>(null)
+  const pickupProfileRef = useRef<PickupCalibrationProfile | null>(pickupProfile)
   const listenStartingRef = useRef(false)
   const listenGenRef = useRef(0)
   const wakeRef = useRef<(() => void) | null>(null)
@@ -362,6 +368,21 @@ export default function BeginnerPage({
       cur && lesson.kind !== 'strum' && lesson.kind !== 'chord_switch' ? cur.midi : null,
     )
   }, [activeNotes, cursorIdx, lesson.kind])
+
+  useEffect(() => {
+    let cancelled = false
+    void loadPickupProfile().then((p) => {
+      if (!cancelled && p) setPickupProfile(p)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    pickupProfileRef.current = pickupProfile
+    trackerRef.current?.setCalibrationProfile(pickupProfile)
+  }, [pickupProfile])
 
   useEffect(() => { saveCompleted(completedLessons) }, [completedLessons])
   useEffect(() => { saveBpmMap(bpmByLesson) }, [bpmByLesson])
@@ -952,6 +973,9 @@ export default function BeginnerPage({
       existing.bleedMidi = ev.bleedMidi
       existing.minBodyClarity = ev.minBodyClarity
       if (ev.avgClarity > 0) existing.clarity = Math.max(existing.clarity, ev.avgClarity)
+      if (ev.steadyCents !== null && ev.steadyCents !== undefined && existing.pitchOk) {
+        existing.cents = ev.steadyCents
+      }
     }
     const finNote = notesRef.current[idx]
     if (finNote) {
@@ -1112,6 +1136,7 @@ export default function BeginnerPage({
         minClarity: 0.78,
         polyphonicMode: curLesson.kind === 'arpeggio' || curLesson.kind === 'chord_check',
         strumMode: curLesson.kind === 'strum' || curLesson.kind === 'chord_switch',
+        calibrationProfile: pickupProfileRef.current,
         onOnset: handleNoteOnset,
         onFinalize: handleNoteFinalize,
       })

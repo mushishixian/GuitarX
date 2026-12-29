@@ -76,6 +76,8 @@ export interface NoteEvalRow {
   bleedRatio?: number
   bleedMidi?: number | null
   noiseFlag?: 'clean' | 'buzz' | 'bleed' | 'muted' | 'wrong' | 'missed'
+  /** Audio-clock onset timestamp (seconds) of this note's attempt, when one was captured. */
+  onsetTimeSec?: number
 }
 
 export interface FingerStat {
@@ -510,6 +512,7 @@ export function evaluateExercise(
       bleedRatio,
       bleedMidi,
       noiseFlag,
+      onsetTimeSec: att.onsetTimeSec,
     }
   })
 

@@ -104,9 +104,13 @@ import {
   importLegacySpiderRuns,
   listSpiderRuns,
   readLegacySpiderItems,
+  saveSpiderRecording,
   saveSpiderRunWithReport,
   SPIDER_MIGRATED_KEY,
 } from '@/db/spiderDb'
+import type { PickupCalibrationProfile } from '@/audio/pickupCalibration'
+import PickupCalibrationWizard from '@/components/PickupCalibrationWizard'
+import { loadCachedPickupProfile, loadPickupProfile } from '@/db/pickupProfileDb'
 
 const PASS_CENTS = 35
 const START_FRETS = [1, 3, 5, 7, 9] as const
@@ -124,6 +128,15 @@ function formatInputError(e: unknown): string {
 interface InlineFeedback {
   kind: 'ok' | 'bad' | 'warn' | 'info'
   text: string
+}
+
+/** One committed raw take; `runId` is attached once its run record exists. */
+interface CommittedTake {
+  runId: string | null
+  samples: Float32Array
+  sampleRate: number
+  /** AudioContext-clock time (sec) of the first captured sample. */
+  startAudioSec: number
 }
 
 const FREE_FLAG_LABEL: Record<FreeCrawlEvent['flag'], string> = {
@@ -409,6 +422,13 @@ export default function SpiderWalkPage({
   const [monitorTone, setMonitorTone] = useState<MonitorToneMode>(initialAudioPrefs.monitorTone)
   const [hasLastTake, setHasLastTake] = useState(false)
   const [replayingTake, setReplayingTake] = useState(false)
+  /** Run id the buffered take belongs to (null until a report is committed for it). */
+  const [lastTakeRunId, setLastTakeRunId] = useState<string | null>(null)
+  /** Per-row offset (sec) of each note inside the buffered take, by row index. */
+  const [lastTakeNoteOffsetsSec, setLastTakeNoteOffsetsSec] = useState<Array<number | null>>([])
+  /** Run id whose `.wav` + metadata companion uploaded successfully. */
+  const [lastSavedRecordingRunId, setLastSavedRecordingRunId] = useState<string | null>(null)
+  const [replayingRowIdx, setReplayingRowIdx] = useState<number | null>(null)
   const [liveRunning, setLiveRunning] = useState(false)
   const [listenStarting, setListenStarting] = useState(false)
   const [ctxSuspended, setCtxSuspended] = useState(false)
@@ -418,6 +438,10 @@ export default function SpiderWalkPage({
   const [livePitch, setLivePitch] = useState<LivePitchSnapshot | null>(null)
   const [calibrating, setCalibrating] = useState(false)
   const [latencyCalibHits, setLatencyCalibHits] = useState<number | null>(null)
+  const [pickupProfile, setPickupProfile] = useState<PickupCalibrationProfile | null>(
+    () => loadCachedPickupProfile(),
+  )
+  const [pickupCalibOpen, setPickupCalibOpen] = useState(false)
 
   const selectedStrings = useMemo<number[] | undefined>(() => {
     if (stringScope === 'custom' && customStrings && customStrings.length > 0) return customStrings
@@ -544,11 +568,23 @@ export default function SpiderWalkPage({
     }
   }, [])
 
+  // Load the calibrated pickup profile (SQLite authoritative, cache seeded above).
+  useEffect(() => {
+    let cancelled = false
+    void loadPickupProfile().then((p) => {
+      if (!cancelled && p) setPickupProfile(p)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   // Live refs
   const aliveRef = useRef(true)
   const handleRef = useRef<GuitarInputHandle | null>(null)
   const unsubscribeFramesRef = useRef<(() => void) | null>(null)
   const trackerRef = useRef<RealtimeGuitarTracker | null>(null)
+  const pickupProfileRef = useRef<PickupCalibrationProfile | null>(pickupProfile)
   const listenStartingRef = useRef(false)
   const listenGenRef = useRef(0)
   const wakeRef = useRef<(() => void) | null>(null)
@@ -560,6 +596,10 @@ export default function SpiderWalkPage({
   const autoLoopRef = useRef(autoLoop)
   const loopPassCountRef = useRef(loopPassCount)
   const latencyMsRef = useRef(latencyOffsetMs)
+  const noiseFloorRef = useRef(noiseFloor)
+  const gainRef = useRef(gain)
+  const channelModeRef = useRef(channelMode)
+  const deviceLabelRef = useRef(deviceLabel)
   const monitorEnabledRef = useRef(monitorEnabled)
   const sessionActiveRef = useRef(sessionActive)
   const configRef = useRef({ pattern, startFret, subdivision, stringScope, customStrings, fullNeck })
@@ -592,7 +632,8 @@ export default function SpiderWalkPage({
   const takeChunksRef = useRef<Float32Array[]>([])
   const takeSampleCountRef = useRef(0)
   const takeSampleRateRef = useRef(48000)
-  const lastTakeRef = useRef<{ samples: Float32Array; sampleRate: number } | null>(null)
+  const takeStartAudioSecRef = useRef<number | null>(null)
+  const lastTakeRef = useRef<CommittedTake | null>(null)
   const replaySourceRef = useRef<AudioBufferSourceNode | null>(null)
   const replayCtxRef = useRef<AudioContext | null>(null)
 
@@ -603,6 +644,10 @@ export default function SpiderWalkPage({
   useEffect(() => { autoLoopRef.current = autoLoop }, [autoLoop])
   useEffect(() => { loopPassCountRef.current = loopPassCount }, [loopPassCount])
   useEffect(() => { latencyMsRef.current = latencyOffsetMs }, [latencyOffsetMs])
+  useEffect(() => { noiseFloorRef.current = noiseFloor }, [noiseFloor])
+  useEffect(() => { gainRef.current = gain }, [gain])
+  useEffect(() => { channelModeRef.current = channelMode }, [channelMode])
+  useEffect(() => { deviceLabelRef.current = deviceLabel }, [deviceLabel])
   useEffect(() => { monitorEnabledRef.current = monitorEnabled }, [monitorEnabled])
   useEffect(() => { sessionActiveRef.current = sessionActive }, [sessionActive])
   useEffect(() => {
@@ -681,22 +726,36 @@ export default function SpiderWalkPage({
       replaySourceRef.current = null
     }
     setReplayingTake(false)
+    setReplayingRowIdx(null)
   }, [])
 
-  const commitLastTake = useCallback(() => {
+  const commitLastTake = useCallback((): CommittedTake | null => {
     const total = takeSampleCountRef.current
     const sr = takeSampleRateRef.current
-    if (total < Math.round(sr * 0.25) || takeChunksRef.current.length === 0) return
+    if (total < Math.round(sr * 0.25) || takeChunksRef.current.length === 0) return null
     const merged = new Float32Array(total)
     let off = 0
     for (const chunk of takeChunksRef.current) {
       merged.set(chunk, off)
       off += chunk.length
     }
-    lastTakeRef.current = { samples: merged, sampleRate: sr }
+    const committed: CommittedTake = {
+      runId: null,
+      samples: merged,
+      sampleRate: sr,
+      startAudioSec: takeStartAudioSecRef.current ?? 0,
+    }
+    lastTakeRef.current = committed
     setHasLastTake(true)
+    // The new buffered take is not tied to any report yet; finish/finalize
+    // attach the freshly created runId via persistTakeRecording().
+    setLastTakeRunId(null)
+    setLastTakeNoteOffsetsSec([])
+    setLastSavedRecordingRunId(null)
     takeChunksRef.current = []
     takeSampleCountRef.current = 0
+    takeStartAudioSecRef.current = null
+    return committed
   }, [])
 
   const toggleTakeReplay = useCallback(() => {
@@ -707,6 +766,7 @@ export default function SpiderWalkPage({
     const take = lastTakeRef.current
     if (!take || take.samples.length === 0) return
     stopDemo()
+    stopTakeReplay()
     const ctx = handleRef.current?.context ?? replayCtxRef.current ?? new AudioContext()
     if (!handleRef.current) replayCtxRef.current = ctx
     void ctx.resume().then(() => {
@@ -732,6 +792,125 @@ export default function SpiderWalkPage({
       src.start()
     })
   }, [monitorVolume, replayingTake, stopDemo, stopTakeReplay])
+
+  /**
+   * Pair the just-committed take with its run record: stamps `runId` on the
+   * buffered take, computes each row's offset inside the raw audio
+   * (`onsetTimeSec` already has latency subtracted, so add it back before
+   * subtracting the take's first-sample audio time), publishes the offsets
+   * for single-note slice playback, and best-effort uploads the WAV + meta.
+   */
+  const persistTakeRecording = useCallback(
+    (args: {
+      take: CommittedTake | null
+      runId: string
+      mode: 'follow' | 'speed' | 'free'
+      bpm: number
+      actualBpm: number | null
+      score: number
+      grade: string
+      rows: EvalReport['rows']
+      freeEvents?: FreeCrawlEvent[]
+      attempts?: RecordedAttempt[]
+    }) => {
+      const take = args.take
+      if (!take || take.samples.length === 0) return
+      take.runId = args.runId
+      setLastTakeRunId(args.runId)
+
+      const durationSec = take.sampleRate > 0 ? take.samples.length / take.sampleRate : 0
+      const startAudioSec = take.startAudioSec
+      const noteOffsetsSec: Array<number | null> = args.rows.map(() => null)
+      if (startAudioSec != null && Number.isFinite(startAudioSec)) {
+        for (const row of args.rows) {
+          if (row.onsetTimeSec == null || !Number.isFinite(row.onsetTimeSec)) continue
+          if (row.idx < 0 || row.idx >= noteOffsetsSec.length) continue
+          const rawOffset = row.onsetTimeSec + latencyMsRef.current / 1000 - startAudioSec
+          // Never clamp notes beyond the captured buffer to `durationSec`
+          // (which would play 0s of silence); mark unrecorded tails as null.
+          noteOffsetsSec[row.idx] =
+            rawOffset >= 0 && rawOffset <= durationSec - 0.05 ? rawOffset : null
+        }
+      }
+      setLastTakeNoteOffsetsSec(noteOffsetsSec)
+
+      void saveSpiderRecording({
+        runId: args.runId,
+        samples: take.samples,
+        sampleRate: take.sampleRate,
+        meta: {
+          runId: args.runId,
+          savedAt: Date.now(),
+          mode: args.mode,
+          bpm: args.bpm,
+          actualBpm: args.actualBpm,
+          score: args.score,
+          grade: args.grade,
+          sampleRate: take.sampleRate,
+          durationSec,
+          takeStartAudioSec: startAudioSec,
+          latencyOffsetMs: latencyMsRef.current,
+          noiseFloor: noiseFloorRef.current,
+          gain: gainRef.current,
+          channelMode: channelModeRef.current,
+          deviceLabel: deviceLabelRef.current,
+          config: { ...configRef.current },
+          noteOffsetsSec,
+          rows: args.rows,
+          ...(args.freeEvents ? { freeEvents: args.freeEvents } : {}),
+          ...(args.attempts ? { attempts: args.attempts } : {}),
+        },
+      })
+        .then((saved) => {
+          if (saved.ok) setLastSavedRecordingRunId(args.runId)
+        })
+        .catch(() => undefined)
+    },
+    [],
+  )
+
+  const playTakeSlice = useCallback(
+    (rowIdx: number, offsetSec: number) => {
+      if (replayingRowIdx === rowIdx) {
+        stopTakeReplay()
+        return
+      }
+      const take = lastTakeRef.current
+      if (!take || take.samples.length === 0 || !(take.sampleRate > 0)) return
+      stopDemo()
+      stopTakeReplay()
+      const durationSec = take.samples.length / take.sampleRate
+      const sliceStart = Math.max(0, offsetSec - 0.08)
+      const sliceDur = Math.min(0.95, durationSec - sliceStart)
+      if (!(sliceDur > 0.01)) return
+      const ctx = handleRef.current?.context ?? replayCtxRef.current ?? new AudioContext()
+      if (!handleRef.current) replayCtxRef.current = ctx
+      void ctx.resume().then(() => {
+        if (!aliveRef.current) return
+        const buf = ctx.createBuffer(1, take.samples.length, take.sampleRate)
+        buf.copyToChannel(new Float32Array(take.samples), 0)
+        const src = ctx.createBufferSource()
+        src.buffer = buf
+        const lp = ctx.createBiquadFilter()
+        lp.type = 'lowpass'
+        lp.frequency.value = 5000
+        const g = ctx.createGain()
+        g.gain.value = Math.max(0.15, Math.min(1.5, monitorVolume))
+        src.connect(lp).connect(g).connect(ctx.destination)
+        src.onended = () => {
+          if (replaySourceRef.current === src) {
+            replaySourceRef.current = null
+            setReplayingTake(false)
+            setReplayingRowIdx(null)
+          }
+        }
+        replaySourceRef.current = src
+        setReplayingRowIdx(rowIdx)
+        src.start(0, sliceStart, sliceDur)
+      })
+    },
+    [monitorVolume, replayingRowIdx, stopDemo, stopTakeReplay],
+  )
 
   const playClick = useCallback((atCtxTime: number, accent: boolean) => {
     const ctx = handleRef.current?.context
@@ -768,7 +947,7 @@ export default function SpiderWalkPage({
     clearTimers()
     const nowCtx = handleRef.current?.context.currentTime ?? 0
     trackerRef.current?.flush(nowCtx)
-    commitLastTake()
+    const committedTake = commitLastTake()
     sessionActiveRef.current = false
     setSessionActive(false)
     setCountInLeft(0)
@@ -807,6 +986,17 @@ export default function SpiderWalkPage({
       configRef.current,
       drillEval ? drillMetaFromResult(drillEval) : undefined,
     )
+    persistTakeRecording({
+      take: committedTake,
+      runId: runRec.id,
+      mode: 'free',
+      bpm: res.bpm,
+      actualBpm: res.actualBpm,
+      score: res.overallScore,
+      grade: res.grade,
+      rows: res.rows,
+      freeEvents: events,
+    })
     const nextHistory = appendSpiderRun(runRec)
     setHistory((prev) => {
       const base = prev.length >= nextHistory.length ? prev : nextHistory
@@ -832,7 +1022,7 @@ export default function SpiderWalkPage({
       kind: drillEval ? (drillEval.passed ? 'ok' : 'warn') : noiseCount > 0 ? 'warn' : res.overallScore >= 75 ? 'ok' : 'info',
       text: `自由爬诊断完成：${res.grade}级 ${res.overallScore}分 · 实测 ${res.actualBpm ?? '--'} BPM · ${noiseCount > 0 ? `发现 ${noiseCount} 处杂音/闷音` : '干净无杂音'}${drillEval ? ` · 专项验收：${drillEval.summary}` : ''}`,
     })
-  }, [clearTimers, commitLastTake, updateActiveDrill])
+  }, [clearTimers, commitLastTake, persistTakeRecording, updateActiveDrill])
 
   const finalizeSession = useCallback(() => {
     if (modeRef.current === 'free') {
@@ -840,7 +1030,7 @@ export default function SpiderWalkPage({
       return
     }
     clearTimers()
-    commitLastTake()
+    const committedTake = commitLastTake()
     const nowCtx = handleRef.current?.context.currentTime ?? 0
     trackerRef.current?.flush(nowCtx)
     sessionActiveRef.current = false
@@ -874,6 +1064,17 @@ export default function SpiderWalkPage({
       })
     }
     const runRec = reportToRunRecord(res, cfg, drillEval ? drillMetaFromResult(drillEval) : undefined)
+    persistTakeRecording({
+      take: committedTake,
+      runId: runRec.id,
+      mode,
+      bpm: res.bpm,
+      actualBpm: res.actualBpm,
+      score: res.overallScore,
+      grade: res.grade,
+      rows: res.rows,
+      attempts: [...attempts.values()].map((a) => ({ ...a })),
+    })
     const nextHistory = appendSpiderRun(runRec)
     setHistory((prev) => {
       const base = prev.length >= nextHistory.length ? prev : nextHistory
@@ -942,7 +1143,7 @@ export default function SpiderWalkPage({
         text: `评估完成：${res.grade}级 ${res.overallScore}分 · ${noiseCount > 0 ? `发现 ${noiseCount} 处杂音` : '干净无杂音'}${drillEval ? ` · 专项验收：${drillEval.summary}` : ''}`,
       })
     }
-  }, [clearTimers, commitLastTake, finishFreeCrawl, updateActiveDrill])
+  }, [clearTimers, commitLastTake, finishFreeCrawl, persistTakeRecording, updateActiveDrill])
 
   const handleNoteOnset = useCallback(
     (ev: TrackedNoteOnset) => {
@@ -1143,6 +1344,9 @@ export default function SpiderWalkPage({
         if (ev.harmonicRatio !== null && ev.harmonicRatio !== undefined) {
           existing.harmonicRatio = ev.harmonicRatio
         }
+        if (ev.steadyCents !== null && ev.steadyCents !== undefined) {
+          existing.cents = ev.steadyCents
+        }
         existing.flag = classifyFreeNoiseFlag(existing)
         setFreeMarkers((prev) => upsertFreeMarker(prev, existing))
         setFreeLive(freeLiveSnapshot(freeEventsRef.current))
@@ -1167,6 +1371,9 @@ export default function SpiderWalkPage({
       existing.bleedMidi = ev.bleedMidi
       existing.minBodyClarity = ev.minBodyClarity
       if (ev.avgClarity > 0) existing.clarity = Math.max(existing.clarity, ev.avgClarity)
+      if (ev.steadyCents !== null && ev.steadyCents !== undefined && existing.pitchOk) {
+        existing.cents = ev.steadyCents
+      }
 
       const hasBuzz =
         ev.buzzRatio >= 0.25 ||
@@ -1326,6 +1533,7 @@ export default function SpiderWalkPage({
         minClarity: 0.78,
         polyphonicMode: false,
         strumMode: false,
+        calibrationProfile: pickupProfileRef.current,
         onOnset: handleNoteOnset,
         onFinalize: handleNoteFinalize,
       })
@@ -1340,7 +1548,14 @@ export default function SpiderWalkPage({
 
         tracker.processBlock(pkt.samples, pkt.sampleRate, pkt.audioTimeSec)
 
-        if (sessionActiveRef.current && takeSampleCountRef.current < pkt.sampleRate * (fullNeckRef.current ? 150 : 60)) {
+        if (
+          sessionActiveRef.current &&
+          takeSampleCountRef.current <
+            pkt.sampleRate * (fullNeckRef.current || modeRef.current === 'free' ? 600 : 120)
+        ) {
+          if (takeSampleCountRef.current === 0) {
+            takeStartAudioSecRef.current = pkt.audioTimeSec - pkt.samples.length / pkt.sampleRate
+          }
           takeChunksRef.current.push(pkt.samples.slice())
           takeSampleCountRef.current += pkt.samples.length
           takeSampleRateRef.current = pkt.sampleRate
@@ -1405,11 +1620,21 @@ export default function SpiderWalkPage({
     })
   }, [handleNoteOnset, handleNoteFinalize])
 
+  useEffect(() => {
+    pickupProfileRef.current = pickupProfile
+    trackerRef.current?.setCalibrationProfile(pickupProfile)
+  }, [pickupProfile])
+
   const resetSession = useCallback(() => {
     sessionGenRef.current++
     if (sessionActiveRef.current && takeSampleCountRef.current > 0) {
       commitLastTake()
     }
+    // Any uncommitted chunks are discarded here; the committed take (if any)
+    // was already snapshotted above, so its start time no longer lives here.
+    takeChunksRef.current = []
+    takeSampleCountRef.current = 0
+    takeStartAudioSecRef.current = null
     clearTimers()
     stopDemo()
     stopTakeReplay()
@@ -1451,6 +1676,7 @@ export default function SpiderWalkPage({
       const gen = sessionGenRef.current
       takeChunksRef.current = []
       takeSampleCountRef.current = 0
+      takeStartAudioSecRef.current = null
 
       if (!handleRef.current) {
         await startListen()
@@ -1836,6 +2062,15 @@ export default function SpiderWalkPage({
         : fullNeck,
   }
 
+  // Audio replay / slice playback is only valid for the report that the
+  // buffered take was committed under — never for an older history report.
+  const viewedReportRunId = selectedReportRecord?.id ?? null
+  const canReplayViewedTake =
+    hasLastTake && lastTakeRunId !== null && viewedReportRunId === lastTakeRunId
+  const viewedNoteAudioOffsetsSec = canReplayViewedTake ? lastTakeNoteOffsetsSec : undefined
+  const viewedRecordingSaved =
+    lastSavedRecordingRunId !== null && viewedReportRunId === lastSavedRecordingRunId
+
   const panelActiveDrill =
     (selectedReportRecord ? recordToPanelDrill(selectedReportRecord) : null) ??
     (activeDrill
@@ -1971,6 +2206,29 @@ export default function SpiderWalkPage({
                 上次报告
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setPickupCalibOpen(true)
+                if (!handleRef.current) void startListen()
+              }}
+              title="15 秒空弦校准：测底噪并建立你这把琴的拾音器指纹"
+              className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors ${
+                pickupProfile
+                  ? 'border-emerald-500/50 bg-emerald-500/10 font-medium text-emerald-600 dark:text-emerald-300'
+                  : 'border-[var(--border)] text-[var(--muted)] hover:bg-[var(--sunken)] hover:text-[var(--text)]'
+              }`}
+            >
+              <Target className="size-3.5" aria-hidden />
+              <span>空弦校准</span>
+              {pickupProfile && (
+                <>
+                  <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden />
+                  <span className="text-[10px] font-semibold">已校准</span>
+                </>
+              )}
+            </button>
           </div>
 
           <AudioControlBar
@@ -2852,9 +3110,13 @@ export default function SpiderWalkPage({
                 onAdjustBpm={(delta) => handleBpmChange(bpm + delta)}
                 onApplyDrill={(rec) => applyDrill(rec.drill, rec.acceptance)}
                 onDrillString={handleDrillString}
-                canReplayTake={hasLastTake}
+                canReplayTake={canReplayViewedTake}
                 replayingTake={replayingTake}
                 onToggleReplayTake={toggleTakeReplay}
+                noteAudioOffsetsSec={viewedNoteAudioOffsetsSec}
+                replayingRowIdx={canReplayViewedTake ? replayingRowIdx : null}
+                onPlayNoteSlice={playTakeSlice}
+                recordingSaved={viewedRecordingSaved}
                 activeDrill={panelActiveDrill}
                 onExitDrill={exitDrill}
                 onGoTodayReview={goTodayReview}
@@ -3198,6 +3460,50 @@ export default function SpiderWalkPage({
         onLessonQaCountChange={setQaCount}
       />
 
+      {/* Pickup open-string calibration modal */}
+      {pickupCalibOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <button
+            type="button"
+            aria-label="关闭空弦校准"
+            onClick={() => setPickupCalibOpen(false)}
+            className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+          />
+          <div className="relative z-10 max-h-[94vh] overflow-y-auto">
+            <PickupCalibrationWizard
+              variant="modal"
+              profile={pickupProfile}
+              getHandle={() => handleRef.current}
+              ensureHandle={async () => {
+                if (handleRef.current) return handleRef.current
+                await startListen()
+                return handleRef.current
+              }}
+              deviceLabel={deviceLabel ?? undefined}
+              onSaved={(p) => {
+                pickupProfileRef.current = p
+                setPickupProfile(p)
+                setNoiseFloor(p.recommendedNoiseFloor)
+                noiseFloorRef.current = p.recommendedNoiseFloor
+                saveAudioPref('gate', p.recommendedNoiseFloor)
+                trackerRef.current?.setNoiseFloor(p.recommendedNoiseFloor)
+                trackerRef.current?.setCalibrationProfile(p)
+                setFeedback({
+                  kind: 'ok',
+                  text: `拾音器空弦校准已生效：底噪 ${Math.round(20 * Math.log10(p.recommendedNoiseFloor))} dB`,
+                })
+              }}
+              onCleared={() => {
+                pickupProfileRef.current = null
+                setPickupProfile(null)
+                trackerRef.current?.setCalibrationProfile(null)
+              }}
+              onClose={() => setPickupCalibOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
       {/* 5. Post-Run Report Modal */}
       {modalOpen && latestReport && (
         <div className="fixed inset-0 z-40 flex items-center justify-center p-4">
@@ -3217,9 +3523,13 @@ export default function SpiderWalkPage({
               onApplyDrill={(rec) => applyDrill(rec.drill, rec.acceptance)}
               onDrillString={handleDrillString}
               onClose={() => setModalOpen(false)}
-              canReplayTake={hasLastTake}
+              canReplayTake={canReplayViewedTake}
               replayingTake={replayingTake}
               onToggleReplayTake={toggleTakeReplay}
+              noteAudioOffsetsSec={viewedNoteAudioOffsetsSec}
+              replayingRowIdx={canReplayViewedTake ? replayingRowIdx : null}
+              onPlayNoteSlice={playTakeSlice}
+              recordingSaved={viewedRecordingSaved}
               activeDrill={panelActiveDrill}
               onExitDrill={exitDrill}
               onGoTodayReview={goTodayReview}

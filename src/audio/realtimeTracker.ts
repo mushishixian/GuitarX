@@ -7,6 +7,10 @@
  */
 import { detectPitch, fastWindowSize, frequencyToPitch } from './pitch.ts'
 import { detectPolyOnsetPitch, goertzelMagnitude } from './polyDetector.ts'
+import {
+  resolveCalibratedHfCeiling,
+  type PickupCalibrationProfile,
+} from './pickupCalibration.ts'
 
 export interface TrackedNoteOnset {
   /** Monotonic note event ID for pairing with finalize events. */
@@ -60,6 +64,8 @@ export interface TrackedNoteFinalize {
   minBodyClarity: number
   /** Harmonic brightness (h2+h3)/(f0+h2+h3) in 0..1 (higher = brighter); null when not measured. */
   harmonicRatio?: number | null
+  /** Steady-body refined cents offset measured at [+40..+125ms] past the pluck tension spike; null if note decayed early or wrong pitch. */
+  steadyCents?: number | null
 }
 
 export interface LivePitchSnapshot {
@@ -87,6 +93,8 @@ export interface TrackerOptions {
   polyphonicMode?: boolean
   /** Enable strum mode (longer refractory + postSamples capture for chord spectrum). */
   strumMode?: boolean
+  /** Calibrated open-string pickup profile; null keeps the default HF ceiling. */
+  calibrationProfile?: PickupCalibrationProfile | null
   /** Optional callbacks. */
   onOnset?: (event: TrackedNoteOnset) => void
   onFinalize?: (event: TrackedNoteFinalize) => void
@@ -97,6 +105,7 @@ interface PendingNote {
   onsetTimeSec: number
   committed: boolean
   peakRms: number
+  commitPeakRms: number
   lastActiveSec: number
   lastStrongSec: number
   pitchFrames: Array<{
@@ -122,15 +131,12 @@ interface PendingNote {
   bleedChecked: boolean
   bleedRatio: number
   bleedMidi: number | null
+  steadyPitchChecked: boolean
+  steadyCents: number | null
 }
 
 const RING_SIZE = 24576
 const OPEN_STRING_MIDIS = [40, 45, 50, 55, 59, 64] as const
-
-function cleanHfCeiling(freqHz: number, sampleRate: number): number {
-  const base = (2 * Math.PI * Math.max(70, Math.min(1200, freqHz))) / Math.max(8000, sampleRate)
-  return Math.min(0.42, 0.055 + 3.4 * base)
-}
 
 function rmsToDb(rms: number): number {
   return rms > 1e-6 ? 20 * Math.log10(rms) : -120
@@ -138,6 +144,59 @@ function rmsToDb(rms: number): number {
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12)
+}
+
+function hannWindowed(src: Float32Array): Float32Array {
+  const n = src.length
+  const out = new Float32Array(n)
+  if (n <= 1) return out
+  const k = (2 * Math.PI) / (n - 1)
+  for (let i = 0; i < n; i++) {
+    out[i] = src[i] * (0.5 - 0.5 * Math.cos(k * i))
+  }
+  return out
+}
+
+/**
+ * High-precision steady-body cents estimator using a Hann-windowed weighted
+ * fundamental + 2nd-harmonic Goertzel comb with coarse-medium-parabolic search
+ * (~18 evaluations, ~1-2ms once per note). Eliminates the +10..+25c sharp
+ * pluck-attack tension spike present in early 25-50ms onset frames.
+ */
+function refineBodyCents(winHann: Float32Array, sampleRate: number, targetMidi: number): number {
+  const fNom = midiToFreq(targetMidi)
+  const scoreAt = (c: number): number => {
+    const f = fNom * Math.pow(2, c / 1200)
+    let sc = goertzelMagnitude(winHann, sampleRate, f)
+    if (f * 2 < sampleRate * 0.4) sc += 0.8 * goertzelMagnitude(winHann, sampleRate, f * 2)
+    return sc
+  }
+  let bestC = 0
+  let bestS = -1
+  for (let c = -48; c <= 48; c += 12) {
+    const s = scoreAt(c)
+    if (s > bestS) {
+      bestS = s
+      bestC = c
+    }
+  }
+  let medC = bestC
+  let medS = bestS
+  for (let c = bestC - 9; c <= bestC + 9; c += 3) {
+    if (c === bestC) continue
+    const s = scoreAt(c)
+    if (s > medS) {
+      medS = s
+      medC = c
+    }
+  }
+  const sL = scoreAt(medC - 2)
+  const sM = medS
+  const sR = scoreAt(medC + 2)
+  const denom = sL - 2 * sM + sR
+  const delta = Math.abs(denom) > 1e-12 ? Math.max(-1.5, Math.min(1.5, (sL - sR) / denom)) : 0
+  const rounded = Math.round(medC + delta)
+  return rounded === 0 ? 0 : rounded
 }
 
 export class RealtimeGuitarTracker {
@@ -169,6 +228,7 @@ export class RealtimeGuitarTracker {
   private maxCommitSec: number
   private polyphonicMode: boolean
   private strumMode: boolean
+  private calibrationProfile: PickupCalibrationProfile | null = null
   private onOnset?: (event: TrackedNoteOnset) => void
   private onFinalize?: (event: TrackedNoteFinalize) => void
 
@@ -180,6 +240,7 @@ export class RealtimeGuitarTracker {
     this.maxCommitSec = options.maxCommitSec ?? 0.17
     this.polyphonicMode = options.polyphonicMode ?? false
     this.strumMode = options.strumMode ?? false
+    this.calibrationProfile = options.calibrationProfile ?? null
     this.onOnset = options.onOnset
     this.onFinalize = options.onFinalize
   }
@@ -190,6 +251,14 @@ export class RealtimeGuitarTracker {
 
   setStrumMode(enabled: boolean): void {
     this.strumMode = enabled
+  }
+
+  setCalibrationProfile(profile: PickupCalibrationProfile | null): void {
+    this.calibrationProfile = profile
+  }
+
+  getCalibrationProfile(): PickupCalibrationProfile | null {
+    return this.calibrationProfile
   }
 
   setNoiseFloor(floor: number): void {
@@ -260,7 +329,11 @@ export class RealtimeGuitarTracker {
     return dst
   }
 
-  private detectWithExpected(sampleRate: number, expectedMidi: number | null): {
+  private detectWithExpected(
+    sampleRate: number,
+    expectedMidi: number | null,
+    noteAgeSec?: number,
+  ): {
     midi: number
     frequency: number
     cents: number
@@ -308,27 +381,40 @@ export class RealtimeGuitarTracker {
     const probeBuf = this.copyTail(chosenWin)
 
     // Free-crawl wound-string octave guard (expectedMidi === null only): when the
-    // detector reports a high note (midi >= 52, ~E3) it may have locked onto the
+    // detector reports a high note (midi 52..59, ~E3..B3) it may have locked onto the
     // 2nd harmonic of a wound low string instead of the true fundamental. Probe
-    // freq/2 with Goertzel on the same window and fold down only when the
-    // sub-octave carries genuine fundamental energy: well above the noise floor
-    // AND a substantial fraction of the detected (2nd-harmonic) magnitude. A
-    // legitimately played high note has almost no energy at freq/2 (measured
-    // ratio ~0.01), and a pure 2nd-harmonic tone has none either, so neither
-    // folds. 162Hz (not nominal 164.8Hz) tolerates flat wound strings; the
-    // freq/2 >= 75Hz gate keeps the fold target at/above the E2 region.
+    // freq/2 with Hann-windowed Goertzel strictly on post-onset audio (after
+    // the initial 6ms attack, with >= 36ms of steady signal) so a half-silence
+    // onset step inside the 2048-sample ring tail never creates spectral
+    // leakage at freq/2 that falsely folds 4th-string E3/F3/F#3 down an octave.
+    // The midi <= 59 cap covers only E2..B2 wound strings' 2nd harmonics and
+    // forbids folding C4 (60) and above.
     if (
       expectedMidi === null &&
       !octaveFolded &&
       midi >= 52 &&
+      midi <= 59 &&
       freq >= 162 &&
       freq / 2 >= 75 &&
-      midi - 12 >= 40
+      midi - 12 >= 40 &&
+      (noteAgeSec === undefined || noteAgeSec >= 0.042)
     ) {
-      const subMag = goertzelMagnitude(probeBuf, sampleRate, freq / 2)
-      const detMag = goertzelMagnitude(probeBuf, sampleRate, freq)
-      const absMin = Math.max(0.008, Math.min(0.028, this.noiseFloor * 1.5))
-      if (detMag > 1e-4 && subMag >= absMin && subMag >= detMag * 0.15) {
+      let subProbe = probeBuf
+      if (noteAgeSec !== undefined) {
+        const postSamples = Math.min(
+          probeBuf.length,
+          Math.max(0, Math.floor((noteAgeSec - 0.006) * sampleRate)),
+        )
+        if (postSamples >= Math.round(sampleRate * 0.032)) {
+          subProbe = probeBuf.subarray(probeBuf.length - postSamples)
+        }
+      }
+      const winBuf = hannWindowed(subProbe)
+      const subMag = goertzelMagnitude(winBuf, sampleRate, freq / 2)
+      const detMag = goertzelMagnitude(winBuf, sampleRate, freq)
+      // Hann window scales coherent sinusoid amplitude by 0.5; ratios stay invariant.
+      const absMin = Math.max(0.004, Math.min(0.014, this.noiseFloor * 0.75))
+      if (detMag > 5e-5 && subMag >= absMin && subMag >= detMag * 0.15) {
         freq = freq / 2
         midi = midi - 12
         octaveFolded = true
@@ -359,6 +445,7 @@ export class RealtimeGuitarTracker {
   private emitCommit(note: PendingNote, nowSec: number, forcedUnclear: boolean): void {
     if (note.committed) return
     note.committed = true
+    note.commitPeakRms = note.peakRms
     const frames = note.pitchFrames
     if (forcedUnclear || frames.length === 0) {
       this.onOnset?.({
@@ -457,6 +544,7 @@ export class RealtimeGuitarTracker {
       bleedMidi: note.bleedMidi,
       minBodyClarity: note.minBodyClarity,
       harmonicRatio: note.harmonicRatio,
+      steadyCents: note.steadyCents,
     })
   }
 
@@ -534,12 +622,35 @@ export class RealtimeGuitarTracker {
       ((hf > Math.max(floor * 0.35, 0.0035) && hf > this.slowHf * 1.48) ||
         (winRms > this.prevWinRms * 1.12 && winRms > baseline * 1.18 && winRms - baseline > floor * 0.5))
 
+    // Whisper pre-trigger rescue: if a faint sympathetic open-string hum
+    // (~floor..2.8*floor) triggered an onset 20-75ms before the real pluck,
+    // do not let refractorySec swallow the +11dB real pluck into the whisper's
+    // wrong MIDI (which also causes fake bleed=1.00).
+    const activeAgeSec = this.active ? chunkEndTimeSec - this.active.onsetTimeSec : 0
+    const whisperRefRms = this.active
+      ? this.active.committed
+        ? this.active.commitPeakRms
+        : Math.min(this.active.peakRms, baseline)
+      : Infinity
+    const isWhisperSurgeRescue =
+      this.active !== null &&
+      !this.strumMode &&
+      activeAgeSec >= 0.02 &&
+      whisperRefRms < floor * 2.8 &&
+      winRms >= Math.max(floor * 3.5, whisperRefRms * 3.5)
+
     const onsetFired =
-      pastRefractory && (isCleanStart || isEnergyJump || isTransientSpike || isPolyTransient)
+      isWhisperSurgeRescue ||
+      (pastRefractory && (isCleanStart || isEnergyJump || isTransientSpike || isPolyTransient))
 
     if (onsetFired) {
       if (this.active) {
-        this.finalizeActive(chunkMidSec)
+        if (isWhisperSurgeRescue && !this.active.committed) {
+          // Silently drop the uncommitted whisper so no ghost event is emitted.
+          this.active = null
+        } else {
+          this.finalizeActive(chunkMidSec)
+        }
       }
       this.lastOnsetSec = chunkMidSec
       const preLen = Math.min(2048, this.ringFilled)
@@ -550,6 +661,7 @@ export class RealtimeGuitarTracker {
         onsetTimeSec: chunkMidSec,
         committed: false,
         peakRms: rms,
+        commitPeakRms: rms,
         lastActiveSec: chunkEndTimeSec,
         lastStrongSec: chunkEndTimeSec,
         pitchFrames: [],
@@ -569,6 +681,8 @@ export class RealtimeGuitarTracker {
         bleedChecked: false,
         bleedRatio: 0,
         bleedMidi: null,
+        steadyPitchChecked: false,
+        steadyCents: null,
       }
     }
 
@@ -582,7 +696,7 @@ export class RealtimeGuitarTracker {
       if (rms >= floor) {
         note.lastActiveSec = chunkEndTimeSec
       }
-      if (rms >= Math.max(floor * 1.05, note.peakRms * 0.22)) {
+      if (rms >= Math.max(floor * 1.05, note.peakRms * 0.12)) {
         note.lastStrongSec = chunkEndTimeSec
       }
 
@@ -646,35 +760,53 @@ export class RealtimeGuitarTracker {
         }
       } else if (ageSec >= this.attackGuardSec && note.samplesSinceLastEval >= evalInterval) {
         note.samplesSinceLastEval = 0
-        const detected = this.detectWithExpected(sampleRate, note.expectedMidiAtOnset)
+        const detected = this.detectWithExpected(sampleRate, note.expectedMidiAtOnset, ageSec)
 
         if (!note.committed) {
           if (detected) {
-            note.pitchFrames.push({
-              midi: detected.midi,
-              frequency: detected.frequency,
-              clarity: detected.clarity,
-              octaveFolded: detected.octaveFolded,
-              harmonicRatio: detected.harmonicRatio,
-            })
-            const fLen = note.pitchFrames.length
-            const fastSingleClean =
-              detected.clarity >= 0.9 &&
-              ageSec >= 0.028 &&
-              (note.expectedMidiAtOnset === null || detected.midi === note.expectedMidiAtOnset)
-            const twoAgree =
-              fLen >= 2 &&
-              note.pitchFrames[fLen - 1].midi === note.pitchFrames[fLen - 2].midi
-            if (fastSingleClean || twoAgree || fLen >= 4) {
-              this.emitCommit(note, chunkEndTimeSec, false)
+            // In free crawl, hold off committing E3..B3 (52..59) until >= 46ms
+            // post-onset so the Hann-windowed sub-octave guard has a clean
+            // post-attack window (no onset-step leakage and no missed true fold).
+            const awaitingFreeOctaveGuard =
+              note.expectedMidiAtOnset === null &&
+              detected.midi >= 52 &&
+              detected.midi <= 59 &&
+              ageSec < 0.046
+            if (!awaitingFreeOctaveGuard) {
+              note.pitchFrames.push({
+                midi: detected.midi,
+                frequency: detected.frequency,
+                clarity: detected.clarity,
+                octaveFolded: detected.octaveFolded,
+                harmonicRatio: detected.harmonicRatio,
+              })
+              const fLen = note.pitchFrames.length
+              const fastSingleClean =
+                detected.clarity >= 0.9 &&
+                ageSec >= 0.028 &&
+                rms >= floor * 2.2 &&
+                (note.expectedMidiAtOnset === null || detected.midi === note.expectedMidiAtOnset) &&
+                // Free crawl high register (>= C5): a single frame can be a 2x
+                // pick overtone blip, so require twoAgree below instead.
+                !(note.expectedMidiAtOnset === null && detected.midi >= 72)
+              const twoAgree =
+                fLen >= 2 &&
+                note.pitchFrames[fLen - 1].midi === note.pitchFrames[fLen - 2].midi
+              if (fastSingleClean || twoAgree || fLen >= 4) {
+                this.emitCommit(note, chunkEndTimeSec, false)
+              }
             }
           } else if (ageSec >= this.maxCommitSec) {
             this.emitCommit(note, chunkEndTimeSec, true)
           }
-        } else if (rms >= Math.max(floor * 1.4, note.peakRms * 0.12) && ageSec > 0.05) {
+        } else if (rms >= Math.max(floor * 1.4, note.peakRms * 0.12) && ageSec > 0.085) {
           note.bodyFrames++
           const hfRatio = hf / Math.max(rms, 1e-6)
-          const ceiling = cleanHfCeiling(note.committedFreq ?? 220, sampleRate)
+          const ceiling = resolveCalibratedHfCeiling(
+            note.committedFreq ?? 220,
+            sampleRate,
+            this.calibrationProfile,
+          )
           if (detected) {
             note.minBodyClarity = Math.min(note.minBodyClarity, detected.clarity)
             note.claritySum += detected.clarity
@@ -684,8 +816,12 @@ export class RealtimeGuitarTracker {
             ageSec >= 0.06 &&
             ageSec <= 0.35 &&
             rms >= Math.max(floor * 2.2, note.peakRms * 0.35) &&
-            (!detected || detected.clarity < 0.78)
-          if (hfRatio > ceiling || isClarityDrop) {
+            (!detected || detected.clarity < 0.74)
+          const isHighClarity = detected !== null && detected.clarity >= 0.87
+          const isBuzzFrame = isHighClarity
+            ? hfRatio > ceiling * 1.45
+            : hfRatio > ceiling || isClarityDrop
+          if (isBuzzFrame) {
             note.buzzFrames++
           }
         }
@@ -693,20 +829,52 @@ export class RealtimeGuitarTracker {
         this.emitCommit(note, chunkEndTimeSec, true)
       }
 
-      // Single-note string-bleed check once per sustain body via narrowband Goertzel.
+      // Steady-body pitch refinement once per note on [+40ms .. +125ms]
+      // (centered at ~+82ms): past the initial 0-35ms pluck-tension sharp
+      // spike, before early finger-lift pitch droop, and gated by strong RMS
+      // (>= 40% peak) so staccato releases fall back cleanly to onset cents.
+      const pitchWinLen = this.ringFilled >= 4096 ? 4096 : 2048
+      const minSteadyPitchAgeSec = pitchWinLen / sampleRate + 0.04
+      if (
+        !this.polyphonicMode &&
+        !this.strumMode &&
+        note.committed &&
+        !note.steadyPitchChecked &&
+        ageSec >= minSteadyPitchAgeSec &&
+        note.committedMidi !== null &&
+        this.ringFilled >= 2048
+      ) {
+        note.steadyPitchChecked = true
+        const matchesExpected =
+          note.expectedMidiAtOnset === null || note.committedMidi === note.expectedMidiAtOnset
+        if (matchesExpected && rms >= Math.max(floor * 2.0, note.peakRms * 0.4)) {
+          note.steadyCents = refineBodyCents(
+            hannWindowed(this.copyTail(pitchWinLen)),
+            sampleRate,
+            note.committedMidi,
+          )
+        }
+      }
+
+      // Single-note string-bleed check once per sustain body via Hann-windowed
+      // narrowband Goertzel. Require ageSec >= winLen/sr + 0.055 so the entire
+      // analysis window sits strictly AFTER the pick-attack transient (~55ms+),
+      // avoiding false bleed alarms from attack clicks or rectangular sidelobes.
+      const bleedWinLen = this.ringFilled >= 4096 ? 4096 : 2048
+      const minBleedAgeSec = bleedWinLen / sampleRate + 0.055
       if (
         !this.polyphonicMode &&
         !this.strumMode &&
         note.committed &&
         !note.bleedChecked &&
-        ageSec >= 0.085 &&
+        ageSec >= minBleedAgeSec &&
         note.committedMidi !== null &&
         note.committedFreq !== null &&
         this.ringFilled >= 2048
       ) {
         note.bleedChecked = true
-        const winLen = this.ringFilled >= 4096 ? 4096 : 2048
-        const buf = this.copyTail(winLen)
+        const winLen = bleedWinLen
+        const buf = hannWindowed(this.copyTail(winLen))
         let playedFreq = note.committedFreq
         let f0Mag = goertzelMagnitude(buf, sampleRate, playedFreq)
         // If strong neighbor-string bleed pulled monophonic pitchy to a sub-harmonic/other string,
@@ -714,12 +882,12 @@ export class RealtimeGuitarTracker {
         if (note.expectedMidiAtOnset !== null && note.committedMidi !== note.expectedMidiAtOnset) {
           const expFreq = midiToFreq(note.expectedMidiAtOnset)
           const expMag = goertzelMagnitude(buf, sampleRate, expFreq)
-          if (expMag > 1e-4 && expMag >= f0Mag * 0.65) {
+          if (expMag > 5e-5 && expMag >= f0Mag * 0.65) {
             playedFreq = expFreq
             f0Mag = expMag
           }
         }
-        if (f0Mag > 1e-4) {
+        if (f0Mag > 5e-5) {
           const minFreqGap = (sampleRate / winLen) * 2.4
           const candidateSet = new Set<number>(OPEN_STRING_MIDIS)
           if (note.prevNoteMidi !== null) candidateSet.add(note.prevNoteMidi)

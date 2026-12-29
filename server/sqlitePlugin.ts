@@ -87,6 +87,282 @@ function spiderBoolInt(v: unknown): number {
   return v === true || v === 1 || v === '1' ? 1 : 0
 }
 
+export const MAX_RECORDINGS = 3
+export const MAX_RECORDING_BYTES = 80 * 1024 * 1024
+
+const RUN_ID_PATTERN = /^[A-Za-z0-9_-]+$/
+
+/**
+ * A recording runId must be a non-empty `[a-zA-Z0-9_-]` token so it is always
+ * a safe single filename (`<runId>.wav` / `<runId>.json`). The reserved word
+ * `latest` is rejected because it names the `latest.wav` / `latest.json`
+ * copies. Returns the sanitized id, or null when invalid.
+ */
+export function sanitizeRunId(runId: unknown): string | null {
+  if (typeof runId !== 'string') return null
+  if (!RUN_ID_PATTERN.test(runId)) return null
+  if (runId.toLowerCase() === 'latest') return null
+  return runId
+}
+
+function hasWavMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && // RIFF
+    bytes[8] === 0x57 && bytes[9] === 0x41 && bytes[10] === 0x56 && bytes[11] === 0x45 // WAVE
+  )
+}
+
+export interface SpiderRecordingEntry {
+  runId: string
+  wavFile: string | null
+  metaFile: string | null
+  wavPath: string | null
+  metaPath: string | null
+  bytes: number
+  mtimeMs: number
+  savedAt: number
+  meta: Record<string, unknown> | null
+}
+
+export interface SpiderRecordingLatest {
+  hasWav: boolean
+  wavPath: string | null
+  meta: Record<string, unknown> | null
+}
+
+interface RecordingRunInfo {
+  runId: string
+  wavPath: string | null
+  metaPath: string | null
+  wavBytes: number
+  mtimeMs: number
+  mtimeNs: bigint
+}
+
+/**
+ * File-backed store for Spider Walk raw recordings. Keeps at most
+ * `MAX_RECORDINGS` timestamped `<runId>.wav` / `<runId>.json` pairs (newest
+ * first by file mtime) plus always-current `latest.wav` / `latest.json`
+ * copies, which never count toward the cap.
+ */
+export class SpiderRecordingStore {
+  readonly recordingsDir: string
+  readonly maxRecordings: number
+
+  constructor(recordingsDir: string, maxRecordings = MAX_RECORDINGS) {
+    this.recordingsDir = recordingsDir
+    this.maxRecordings =
+      Number.isFinite(maxRecordings) && maxRecordings > 0
+        ? Math.floor(maxRecordings)
+        : MAX_RECORDINGS
+    fs.mkdirSync(this.recordingsDir, { recursive: true })
+  }
+
+  static fromDbPath(dbPath: string): SpiderRecordingStore {
+    return new SpiderRecordingStore(path.join(path.dirname(dbPath), 'recordings'))
+  }
+
+  private ensureDir(): void {
+    fs.mkdirSync(this.recordingsDir, { recursive: true })
+  }
+
+  wavPathFor(runId: string): string {
+    return path.join(this.recordingsDir, `${runId}.wav`)
+  }
+
+  metaPathFor(runId: string): string {
+    return path.join(this.recordingsDir, `${runId}.json`)
+  }
+
+  latestWavPath(): string {
+    return this.wavPathFor('latest')
+  }
+
+  latestMetaPath(): string {
+    return this.metaPathFor('latest')
+  }
+
+  private validatedRunId(runId: unknown): string {
+    const id = sanitizeRunId(runId)
+    if (!id) {
+      throw new Error(`Invalid recording runId: ${String(runId)}`)
+    }
+    return id
+  }
+
+  saveWav(runId: string, bytes: Uint8Array): { runId: string; wavFile: string; wavPath: string; bytes: number } {
+    const id = this.validatedRunId(runId)
+    this.ensureDir()
+    const wavPath = this.wavPathFor(id)
+    fs.writeFileSync(wavPath, bytes)
+    fs.copyFileSync(wavPath, this.latestWavPath())
+    this.prune()
+    return { runId: id, wavFile: `${id}.wav`, wavPath, bytes: bytes.length }
+  }
+
+  saveMeta(
+    runId: string,
+    meta: Record<string, unknown>,
+  ): { runId: string; metaFile: string; metaPath: string; meta: Record<string, unknown> } {
+    const id = this.validatedRunId(runId)
+    const savedAt =
+      typeof meta.savedAt === 'number' && Number.isFinite(meta.savedAt) ? meta.savedAt : Date.now()
+    const stored: Record<string, unknown> = { ...meta, runId: id, savedAt }
+    this.ensureDir()
+    const metaPath = this.metaPathFor(id)
+    fs.writeFileSync(metaPath, `${JSON.stringify(stored, null, 2)}\n`, 'utf8')
+    fs.copyFileSync(metaPath, this.latestMetaPath())
+    this.prune()
+    return { runId: id, metaFile: `${id}.json`, metaPath, meta: stored }
+  }
+
+  private readMetaFile(metaPath: string): Record<string, unknown> | null {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as unknown
+      return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null
+    } catch {
+      return null
+    }
+  }
+
+  private collectRunInfos(): RecordingRunInfo[] {
+    this.ensureDir()
+    let files: string[]
+    try {
+      files = fs.readdirSync(this.recordingsDir)
+    } catch {
+      return []
+    }
+    const byRunId = new Map<string, RecordingRunInfo>()
+    for (const file of files) {
+      if (file === 'latest.wav' || file === 'latest.json') continue
+      const match = /^([A-Za-z0-9_-]+)\.(wav|json)$/.exec(file)
+      if (!match) continue
+      const runId = sanitizeRunId(match[1])
+      if (!runId) continue
+      const fullPath = path.join(this.recordingsDir, file)
+      let stat: { mtimeNs: bigint; size: bigint }
+      try {
+        stat = fs.statSync(fullPath, { bigint: true })
+      } catch {
+        continue
+      }
+      const mtimeNs = stat.mtimeNs
+      const size = Number(stat.size)
+      const info = byRunId.get(runId) ?? {
+        runId,
+        wavPath: null,
+        metaPath: null,
+        wavBytes: 0,
+        mtimeMs: 0,
+        mtimeNs: 0n,
+      }
+      if (match[2] === 'wav') {
+        info.wavPath = fullPath
+        info.wavBytes = size
+      } else {
+        info.metaPath = fullPath
+      }
+      if (mtimeNs > info.mtimeNs) info.mtimeNs = mtimeNs
+      info.mtimeMs = Number(info.mtimeNs) / 1e6
+      byRunId.set(runId, info)
+    }
+    return [...byRunId.values()]
+  }
+
+  private newestFirst(infos: RecordingRunInfo[]): RecordingRunInfo[] {
+    return infos.sort((a, b) => {
+      if (a.mtimeNs !== b.mtimeNs) return a.mtimeNs > b.mtimeNs ? -1 : 1
+      return a.runId < b.runId ? 1 : a.runId > b.runId ? -1 : 0
+    })
+  }
+
+  /** Deletes oldest `<runId>.wav` / `.json` pairs beyond the cap (never `latest.*`). */
+  prune(): void {
+    const infos = this.newestFirst(this.collectRunInfos())
+    if (infos.length <= this.maxRecordings) return
+    for (const info of infos.slice(this.maxRecordings)) {
+      for (const target of [info.wavPath, info.metaPath]) {
+        if (!target) continue
+        try {
+          fs.unlinkSync(target)
+        } catch {
+          // already gone
+        }
+      }
+    }
+  }
+
+  list(): SpiderRecordingEntry[] {
+    return this.newestFirst(this.collectRunInfos()).map((info) => {
+      const meta = info.metaPath ? this.readMetaFile(info.metaPath) : null
+      const savedAtRaw = meta?.savedAt
+      return {
+        runId: info.runId,
+        wavFile: info.wavPath ? `${info.runId}.wav` : null,
+        metaFile: info.metaPath ? `${info.runId}.json` : null,
+        wavPath: info.wavPath,
+        metaPath: info.metaPath,
+        bytes: info.wavBytes,
+        mtimeMs: info.mtimeMs,
+        savedAt:
+          typeof savedAtRaw === 'number' && Number.isFinite(savedAtRaw) ? savedAtRaw : info.mtimeMs,
+        meta,
+      }
+    })
+  }
+
+  getLatest(): SpiderRecordingLatest {
+    const latestWav = this.latestWavPath()
+    const hasWav = fs.existsSync(latestWav)
+    const latestMeta = this.latestMetaPath()
+    return {
+      hasWav,
+      wavPath: hasWav ? latestWav : null,
+      meta: fs.existsSync(latestMeta) ? this.readMetaFile(latestMeta) : null,
+    }
+  }
+
+  /** Reads `<runId>.wav`, or `latest.wav` when no (valid) runId is given. */
+  readWav(runId?: string | null): Uint8Array | null {
+    if (runId) {
+      const id = sanitizeRunId(runId)
+      if (!id) return null
+      const target = this.wavPathFor(id)
+      return fs.existsSync(target) ? fs.readFileSync(target) : null
+    }
+    const latest = this.latestWavPath()
+    return fs.existsSync(latest) ? fs.readFileSync(latest) : null
+  }
+}
+
+async function readBinaryBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let total = 0
+  let tooLarge = false
+  for await (const chunk of req) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+    total += buf.length
+    if (total > maxBytes) {
+      // Keep draining (discarding) so the 413 response reaches the client
+      // on a clean socket instead of resetting the connection mid-upload.
+      tooLarge = true
+      chunks.length = 0
+      continue
+    }
+    if (!tooLarge) chunks.push(buf)
+  }
+  if (tooLarge) {
+    const err = new Error(`Recording body exceeds ${maxBytes} byte limit`)
+    ;(err as Error & { statusCode?: number }).statusCode = 413
+    throw err
+  }
+  return Buffer.concat(chunks)
+}
+
 export class SqliteAiStore {
   private db: DatabaseSync
   readonly dbPath: string
@@ -442,6 +718,18 @@ export class SqliteAiStore {
     return Number(info.changes) > 0
   }
 
+  getPref(key: string): string | null {
+    return this.prefGet(key)
+  }
+
+  setPref(key: string, value: string): void {
+    this.prefSet(key, value)
+  }
+
+  deletePref(key: string): boolean {
+    return this.prefDelete(key)
+  }
+
   close(): void {
     this.db.close()
   }
@@ -592,12 +880,20 @@ export function guitarxAiDbPlugin(
   dbPath = path.resolve(process.cwd(), 'data', 'guitarx.db'),
 ): Plugin {
   let store: SqliteAiStore | null = null
+  let recordingStore: SpiderRecordingStore | null = null
 
   const getStore = (): SqliteAiStore => {
     if (!store) {
       store = new SqliteAiStore(dbPath)
     }
     return store
+  }
+
+  const getRecordingStore = (): SpiderRecordingStore => {
+    if (!recordingStore) {
+      recordingStore = SpiderRecordingStore.fromDbPath(dbPath)
+    }
+    return recordingStore
   }
 
   return {
@@ -646,6 +942,38 @@ export function guitarxAiDbPlugin(
               model: String(body.model ?? ''),
             })
             sendJson(res, 200, { settings })
+            return
+          }
+
+          if (pathname === '/api/db/prefs' && method === 'GET') {
+            const key = parsedUrl.searchParams.get('key')
+            if (!key) {
+              sendJson(res, 400, { error: 'key is required' })
+              return
+            }
+            sendJson(res, 200, { key, value: dbStore.getPref(key) })
+            return
+          }
+
+          if (pathname === '/api/db/prefs' && method === 'PUT') {
+            const body = await readJsonBody(req)
+            const key = typeof body.key === 'string' ? body.key : ''
+            if (!key) {
+              sendJson(res, 400, { error: 'key is required' })
+              return
+            }
+            dbStore.setPref(key, String(body.value ?? ''))
+            sendJson(res, 200, { ok: true })
+            return
+          }
+
+          if (pathname === '/api/db/prefs' && method === 'DELETE') {
+            const key = parsedUrl.searchParams.get('key')
+            if (!key) {
+              sendJson(res, 400, { error: 'key is required' })
+              return
+            }
+            sendJson(res, 200, { ok: dbStore.deletePref(key) })
             return
           }
 
@@ -758,6 +1086,92 @@ export function guitarxAiDbPlugin(
               record: latest?.record ?? null,
               report: latest?.report ?? null,
             })
+            return
+          }
+
+          if (pathname === '/api/db/spider/recordings/wav' && method === 'POST') {
+            const recordings = getRecordingStore()
+            const runId = sanitizeRunId(parsedUrl.searchParams.get('runId'))
+            if (!runId) {
+              sendJson(res, 400, { error: 'Invalid runId (allowed: [a-zA-Z0-9_-]+)' })
+              return
+            }
+            let bytes: Buffer
+            try {
+              bytes = await readBinaryBody(req, MAX_RECORDING_BYTES)
+            } catch (err) {
+              if ((err as Error & { statusCode?: number }).statusCode === 413) {
+                sendJson(res, 413, { error: 'Recording exceeds 40 MB limit' })
+                return
+              }
+              throw err
+            }
+            if (bytes.length === 0) {
+              sendJson(res, 400, { error: 'Empty recording body' })
+              return
+            }
+            if (!hasWavMagic(bytes)) {
+              sendJson(res, 400, { error: 'Invalid WAV: missing RIFF/WAVE magic header' })
+              return
+            }
+            const saved = recordings.saveWav(runId, bytes)
+            sendJson(res, 200, { ok: true, runId: saved.runId, wavFile: saved.wavFile, bytes: saved.bytes })
+            return
+          }
+
+          if (pathname === '/api/db/spider/recordings/meta' && method === 'POST') {
+            const recordings = getRecordingStore()
+            const body = await readJsonBody(req)
+            const runId = sanitizeRunId(body.runId)
+            if (!runId) {
+              sendJson(res, 400, { error: 'Invalid runId (allowed: [a-zA-Z0-9_-]+)' })
+              return
+            }
+            const meta = body.meta
+            if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+              sendJson(res, 400, { error: 'meta object is required' })
+              return
+            }
+            const saved = recordings.saveMeta(runId, meta as Record<string, unknown>)
+            sendJson(res, 200, { ok: true, runId: saved.runId, metaFile: saved.metaFile })
+            return
+          }
+
+          if (pathname === '/api/db/spider/recordings' && method === 'GET') {
+            sendJson(res, 200, { recordings: getRecordingStore().list() })
+            return
+          }
+
+          if (pathname === '/api/db/spider/recordings/latest' && method === 'GET') {
+            sendJson(res, 200, getRecordingStore().getLatest())
+            return
+          }
+
+          if (pathname === '/api/db/spider/recordings/wav' && method === 'GET') {
+            const recordings = getRecordingStore()
+            const runIdParam = parsedUrl.searchParams.get('runId')
+            let wavPath: string
+            if (runIdParam) {
+              const runId = sanitizeRunId(runIdParam)
+              if (!runId) {
+                sendJson(res, 400, { error: 'Invalid runId (allowed: [a-zA-Z0-9_-]+)' })
+                return
+              }
+              wavPath = recordings.wavPathFor(runId)
+            } else {
+              // `?latest=1` (or a bare request) serves the newest recording.
+              wavPath = recordings.latestWavPath()
+            }
+            if (!fs.existsSync(wavPath)) {
+              sendJson(res, 404, { error: 'Recording not found' })
+              return
+            }
+            const bytes = fs.readFileSync(wavPath)
+            res.statusCode = 200
+            res.setHeader('Content-Type', 'audio/wav')
+            res.setHeader('Content-Length', bytes.length)
+            res.setHeader('Content-Disposition', `inline; filename="${path.basename(wavPath)}"`)
+            res.end(bytes)
             return
           }
 

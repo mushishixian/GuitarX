@@ -147,7 +147,12 @@ export function inferFretPosition(
   }
 
   const baseCost = (c: { stringIdx: number; fret: number }) =>
-    Math.abs(c.fret - prev.fret) * 1.4 + Math.abs(c.stringIdx - prev.stringIdx) * 1.1
+    Math.abs(c.stringIdx - prev.stringIdx) === 1 &&
+    prev.fret >= 1 &&
+    c.fret >= 1 &&
+    Math.abs(c.fret - prev.fret) <= 3
+      ? Math.abs(c.fret - prev.fret) * 0.35 + 0.95
+      : Math.abs(c.fret - prev.fret) * 1.4 + Math.abs(c.stringIdx - prev.stringIdx) * 1.1
 
   // Small penalty for open-string candidates so a fretted note is not casually
   // read as an open string — dropped when prev already sits at frets 0-2 and
@@ -243,6 +248,17 @@ export function solveOptimalFretPath(
   const transitionCost = (prev: FretCandidate, curr: FretCandidate): number => {
     const dFret = Math.abs(curr.fret - prev.fret)
     const dString = Math.abs(curr.stringIdx - prev.stringIdx)
+    // Staying on the same string within a 4-fret hand box (e.g. 1弦7品 ->
+    // 1弦5品 when sliding a 1-2-3-4 crawl up one fret) is cheaper than
+    // crossing strings and jumping several frets.
+    if (dString === 0 && prev.fret >= 1 && curr.fret >= 1 && dFret <= 3) {
+      return dFret * 0.85
+    }
+    // Adjacent-string change inside the same 4-fret hand box (e.g. 6弦4品 ->
+    // 5弦1品) is not a position shift, so don't charge it as a fret jump.
+    if (dString === 1 && prev.fret >= 1 && curr.fret >= 1 && dFret <= 3) {
+      return dFret * 0.35 + 0.9
+    }
     let cost = dFret * 1.3 + dString * 0.85
     if (dFret > 4) {
       const excess = dFret - 4
@@ -429,18 +445,38 @@ export function evaluateFreeSpiderCrawl(
     }
   }
 
-  const sorted = [...events].sort((a, b) => a.onsetTimeSec - b.onsetTimeSec)
+  let sorted = [...events].sort((a, b) => a.onsetTimeSec - b.onsetTimeSec)
+
+  // Ambient ghost filter: touches before the take, release thuds mid-run and
+  // mouse clicks at the end register 20-30 dB below real plucks (-14..-22 dB)
+  // and otherwise poison dynamics, muted counts and IOI statistics. Reference
+  // level = median of the loudest 60% (at least 2) of finite peakDb values;
+  // drop events >18 dB below it, plus <25ms blips >12 dB below it.
+  if (sorted.length >= 4) {
+    const dbsDesc = sorted
+      .map((ev) => ev.peakDb)
+      .filter((d) => Number.isFinite(d) && d > -80)
+      .sort((a, b) => b - a)
+    const refCount = Math.min(dbsDesc.length, Math.max(2, Math.ceil(dbsDesc.length * 0.6)))
+    const refDb = refCount > 0 ? median(dbsDesc.slice(0, refCount)) : null
+    if (refDb !== null) {
+      const filtered = sorted.filter((ev) => {
+        if (Number.isFinite(ev.peakDb) && ev.peakDb < refDb - 18) return false
+        if (ev.sustainMs > 0 && ev.sustainMs < 25 && Number.isFinite(ev.peakDb) && ev.peakDb < refDb - 12) {
+          return false
+        }
+        return true
+      })
+      if (filtered.length > 0) sorted = filtered
+    }
+  }
 
   // Resolve positions with the global Viterbi path over the whole midi
-  // sequence: realtime greedy guesses (positionInferred) and missing
-  // positions are backfilled from the path that best fits the hand's whole
-  // trajectory, so a note the greedy anchor misjudged mid-run is corrected
-  // by its neighbours. Explicitly given positions (the default for records
-  // built from known ground truth) are trusted as-is.
-  const optimalPath = solveOptimalFretPath(
-    sorted.map((ev) => ev.midi),
-    { brightnesses: sorted.map((ev) => ev.harmonicRatio ?? null) },
-  )
+  // sequence (pure geometric ergonomics; real piezo/magnetic pickups have
+  // varied harmonic-ratio curves across strings, so we do not bias real
+  // runs with a fixed synthetic brightness table). Explicitly given
+  // positions are trusted as-is.
+  const optimalPath = solveOptimalFretPath(sorted.map((ev) => ev.midi))
   let viterbiAppliedCount = 0
   let viterbiAmbiguousCount = 0
   const resolved = sorted.map((ev, evIdx) => {
@@ -477,8 +513,26 @@ export function evaluateFreeSpiderCrawl(
   const medianIoiMs = median(rawIoIs)
   const actualBpm = medianIoiMs !== null && medianIoiMs > 0 ? Math.round(60000 / medianIoiMs) : null
 
-  const ioiMean = mean(rawIoIs)
-  const ioiStd = stdDev(rawIoIs)
+  // Steady-state CV: exclude stall IOIs (same stall definition as below:
+  // ioi > median*1.45 AND ioi-median > 120) so one string-crossing pause does
+  // not both explode CV% and take the separate stall penalty (double-count
+  // that used to zero the rhythm score). Stalls still surface via
+  // stallIdxs / per-row ioiMs / crossingStats. Too-short IOIs (< median*0.4,
+  // likely double triggers) are also excluded; with <2 steady intervals,
+  // fall back to winsorised raw IOIs clamped to [median*0.4, median*1.6].
+  let steadyIoIs = rawIoIs
+  if (medianIoiMs !== null && medianIoiMs > 0) {
+    const nonStallIoIs = rawIoIs.filter(
+      (ioiMs) =>
+        (ioiMs <= medianIoiMs * 1.45 || ioiMs - medianIoiMs <= 120) && ioiMs >= medianIoiMs * 0.4,
+    )
+    steadyIoIs =
+      nonStallIoIs.length >= 2
+        ? nonStallIoIs
+        : rawIoIs.map((ioiMs) => clamp(ioiMs, medianIoiMs * 0.4, medianIoiMs * 1.6))
+  }
+  const ioiMean = mean(steadyIoIs)
+  const ioiStd = stdDev(steadyIoIs)
   const ioiCvPct =
     ioiMean !== null && ioiMean > 0 && ioiStd !== null ? Math.round((ioiStd / ioiMean) * 1000) / 10 : null
 
@@ -486,7 +540,9 @@ export function evaluateFreeSpiderCrawl(
   const medianDb = median(allDbs)
   const levelStdDb = allDbs.length >= 2 ? Math.round(stdDev(allDbs)! * 10) / 10 : null
 
-  const sustainDenomMs = medianIoiMs ?? 60000 / Math.max(30, targetBpm)
+  // Cap the sustain denominator at 700ms: at slow tempos (e.g. 52 BPM,
+  // median IOI ~1150ms) demanding a full-IOI ring per note is unfair.
+  const sustainDenomMs = Math.min(medianIoiMs ?? 60000 / Math.max(30, targetBpm), 700)
 
   let correctNotes = 0
   let mutedNotes = 0
@@ -547,6 +603,7 @@ export function evaluateFreeSpiderCrawl(
       bleedRatio: Math.round((ev.bleedRatio ?? 0) * 100) / 100,
       bleedMidi: ev.bleedMidi ?? null,
       noiseFlag: r.flag,
+      onsetTimeSec: ev.onsetTimeSec,
     }
   })
 
@@ -732,7 +789,7 @@ export function evaluateFreeSpiderCrawl(
     ),
   )
   const rhythmScore = Math.round(
-    clamp(scoreIoiCv(ioiCvPct) - Math.min(20, stallIdxs.size * 5), 0, 100),
+    clamp(scoreIoiCv(ioiCvPct) - Math.min(25, stallIdxs.size * 5), 0, 100),
   )
   const pitchScore = scoreCents(meanAbsCents)
   const dynamicsScore = scoreStdDb(levelStdDb)
