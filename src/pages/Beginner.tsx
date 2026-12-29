@@ -43,6 +43,11 @@ import ChordDiagram, { type StringCheckState } from '@/beginner/ChordDiagram'
 import CourseDrawer from '@/beginner/CourseDrawer'
 import EvalReportPanel from '@/beginner/EvalReportPanel'
 import Fretboard, { type DetectedMarker, type LabelMode } from '@/beginner/Fretboard'
+import {
+  HandGuideStrip,
+  type LeftFingerContact,
+  type RightHandMode,
+} from '@/beginner/HandDiagrams'
 import LessonGuidePanel from '@/beginner/LessonGuidePanel'
 import {
   computeLiveHandCue,
@@ -1782,6 +1787,120 @@ export default function BeginnerPage({
     switchTargetIdx,
   ])
 
+  const liveHandsProps = useMemo(() => {
+    const rightMode: RightHandMode =
+      lesson.kind === 'strum' || lesson.kind === 'chord_switch'
+        ? 'strum'
+        : lesson.evalKind === 'spider'
+          ? 'pick'
+          : 'fingerstyle'
+
+    const activeLeftSet = new Set<number>()
+    const chordNames: string[] = [
+      ...(lesson.chordNames ?? []),
+      ...(lesson.switchPair ?? []),
+      ...(lesson.progression ?? []),
+    ]
+    chordNames.forEach((name) => {
+      OPEN_CHORDS.find((c) => c.name === name)?.fingers.forEach((f) => {
+        if (f !== null) activeLeftSet.add(f)
+      })
+    })
+    activeNotes.forEach((note) => {
+      const lf = leftFingerFor(note, activeNotes)
+      if (lf !== null && lf >= 1 && lf <= 4) activeLeftSet.add(lf)
+      if (note.chordName) {
+        OPEN_CHORDS.find((c) => c.name === note.chordName)?.fingers.forEach((f) => {
+          if (f !== null) activeLeftSet.add(f)
+        })
+      }
+    })
+    const activeLeftFingers = activeLeftSet.size > 0 ? [...activeLeftSet].sort((a, b) => a - b) : null
+
+    const allowedRight = new Set(['p', 'i', 'm', 'a'])
+    const activeRightSet = new Set<string>()
+    activeNotes.forEach((note) => {
+      if (note.finger && allowedRight.has(note.finger)) activeRightSet.add(note.finger)
+    })
+    const activeRightFingers = activeRightSet.size > 0 ? [...activeRightSet] : null
+
+    const clampedStrumIdx =
+      activeStrumEvents.length > 0
+        ? Math.max(0, Math.min(guideIdx, activeStrumEvents.length - 1))
+        : 0
+    const curStrum = lesson.kind === 'strum' ? (activeStrumEvents[clampedStrumIdx] ?? null) : null
+    const cueChord =
+      lesson.kind === 'chord_switch' && lesson.switchPair
+        ? (OPEN_CHORDS.find((c) => c.name === lesson.switchPair![switchTargetIdx]) ?? null)
+        : activeChordObj
+
+    const pressedContacts: LeftFingerContact[] = []
+    if (cueChord) {
+      cueChord.frets.forEach((fret, sIdx) => {
+        const finger = cueChord.fingers[sIdx]
+        if (fret !== null && fret >= 1 && finger !== null && finger >= 1 && finger <= 4) {
+          pressedContacts.push({
+            finger,
+            stringIdx: sIdx,
+            fret,
+            active: guideNote ? guideNote.stringIdx === sIdx : true,
+            keep: liveHandCue.leftKeepFingers.includes(finger),
+          })
+        }
+      })
+    }
+
+    const targetStringIdx = guideNote ? guideNote.stringIdx : null
+    const targetFret = guideNote ? guideNote.fret : null
+    const highlightLeftFinger = guideNote ? leftFingerFor(guideNote, activeNotes) : null
+    const defaultRightForString = (sIdx: number | null): string | null => {
+      if (sIdx === null) return null
+      if (sIdx <= 2) return 'p'
+      if (sIdx === 3) return 'i'
+      if (sIdx === 4) return 'm'
+      return 'a'
+    }
+    const highlightRightFinger =
+      rightMode === 'strum'
+        ? null
+        : (guideNote?.finger && allowedRight.has(guideNote.finger)
+            ? guideNote.finger
+            : defaultRightForString(targetStringIdx))
+
+    const strokeDir: 'down' | 'up' | null =
+      rightMode === 'strum'
+        ? (curStrum?.dir === 'U' ? 'up' : 'down')
+        : rightMode === 'pick'
+          ? (guideIdx % 2 === 0 ? 'down' : 'up')
+          : null
+
+    const actionKey = `${lesson.id}-${guideIdx}-${switchTargetIdx}-${curStrum?.dir ?? ''}-${livePitch?.midi ?? ''}`
+
+    return {
+      mode: rightMode,
+      activeLeftFingers,
+      activeRightFingers,
+      highlightLeftFinger,
+      highlightRightFinger,
+      keepLeftFingers: liveHandCue.leftKeepFingers,
+      targetStringIdx,
+      targetFret,
+      pressedContacts: pressedContacts.length > 0 ? pressedContacts : null,
+      strokeDir,
+      actionKey,
+    }
+  }, [
+    activeChordObj,
+    activeNotes,
+    activeStrumEvents,
+    guideIdx,
+    guideNote,
+    lesson,
+    liveHandCue.leftKeepFingers,
+    livePitch?.midi,
+    switchTargetIdx,
+  ])
+
   const speedPresets = [
     { label: '慢 70%', bpm: Math.max(40, Math.round(lesson.targetBpm * 0.7)) },
     { label: '中 85%', bpm: Math.max(40, Math.round(lesson.targetBpm * 0.85)) },
@@ -2368,17 +2487,22 @@ export default function BeginnerPage({
             {/* Instrument Stage Body */}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {lesson.kind === 'chord_check' ? (
-                <div className="flex min-h-0 flex-1 flex-wrap items-center justify-center gap-6 overflow-y-auto p-3 sm:p-4 lg:justify-start">
-                  <div className="flex flex-wrap gap-4">
+                <div className="grid min-h-0 flex-1 grid-cols-1 items-center gap-5 overflow-y-auto p-4 sm:p-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(260px,340px)]">
+                  <div
+                    className={`flex min-w-0 items-center justify-center ${
+                      (lesson.chordNames?.length ?? 0) > 1 ? 'grid grid-cols-1 gap-4 sm:grid-cols-2' : ''
+                    }`}
+                  >
                     {(lesson.chordNames ?? []).map((name) => {
                       const chord = OPEN_CHORDS.find((c) => c.name === name)
                       if (!chord) return null
                       const isCurChord = currentNote?.chordName === name
+                      const multi = (lesson.chordNames?.length ?? 0) > 1
                       return (
                         <ChordDiagram
                           key={name}
                           chord={chord}
-                          size="lg"
+                          size={multi ? 'full' : 'xl'}
                           showLegend
                           activeStringIdx={isCurChord && currentNote ? currentNote.stringIdx : null}
                           stringStates={chordCheckStates[name]}
@@ -2388,8 +2512,8 @@ export default function BeginnerPage({
                     })}
                   </div>
 
-                  {/* Horizontal 6-string status bars */}
-                  <div className="min-w-64 flex-1 space-y-3">
+                  {/* Compact right-side 6-string check list */}
+                  <div className="min-w-0 space-y-3">
                     {(lesson.chordNames ?? []).map((name) => {
                       const chord = OPEN_CHORDS.find((c) => c.name === name)
                       if (!chord) return null
@@ -2407,7 +2531,7 @@ export default function BeginnerPage({
                             return (
                               <div
                                 key={s}
-                                className={`flex items-center justify-between rounded-xl border px-3.5 py-2 text-xs transition-colors ${
+                                className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
                                   fret === null
                                     ? 'border-[var(--border)] bg-[var(--sunken)]/30 opacity-45'
                                     : st === 'ok'
@@ -2424,7 +2548,7 @@ export default function BeginnerPage({
                                 <span className="font-medium">
                                   {6 - s} 弦 · {fret === null ? '× 不弹' : fret === 0 ? '空弦' : `${fret} 品`}
                                 </span>
-                                <span className="font-semibold">
+                                <span className="text-xs font-semibold">
                                   {fret === null
                                     ? '跳过'
                                     : st === 'ok'
@@ -2446,16 +2570,17 @@ export default function BeginnerPage({
                   </div>
                 </div>
               ) : lesson.kind === 'chord_switch' && switchPairChords ? (
-                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto p-3">
-                  <div className="flex flex-wrap items-center justify-center gap-6 sm:gap-10">
+                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto p-4 sm:p-5">
+                  <div className="flex w-full max-w-[920px] flex-wrap items-center justify-center gap-4 sm:gap-6">
                     <ChordDiagram
                       chord={switchPairChords.a}
-                      size="lg"
+                      size="full"
+                      className="min-w-[260px] max-w-[400px] flex-1"
                       showLegend
                       anchorStrings={switchPairChords.anchors}
                       highlighted={switchTargetIdx === 0}
                     />
-                    <div className="flex flex-col items-center gap-2">
+                    <div className="flex shrink-0 flex-col items-center gap-2">
                       <span className="text-3xl font-bold text-[var(--faint)]">↔</span>
                       {switchChallengeSecLeft !== null && (
                         <span className="rounded-full bg-amber-500/15 px-3 py-1 text-sm font-bold tabular-nums text-amber-600 dark:text-amber-300">
@@ -2465,7 +2590,8 @@ export default function BeginnerPage({
                     </div>
                     <ChordDiagram
                       chord={switchPairChords.b}
-                      size="lg"
+                      size="full"
+                      className="min-w-[260px] max-w-[400px] flex-1"
                       showLegend
                       anchorStrings={switchPairChords.anchors}
                       highlighted={switchTargetIdx === 1}
@@ -2474,7 +2600,7 @@ export default function BeginnerPage({
                 </div>
               ) : lesson.kind === 'strum' ? (
                 <div className="flex min-h-0 flex-1 flex-wrap items-center gap-5 overflow-y-auto p-3 sm:p-4">
-                  {activeChordObj && <ChordDiagram chord={activeChordObj} size="md" highlighted />}
+                  {activeChordObj && <ChordDiagram chord={activeChordObj} size="lg" highlighted />}
                   <div className="min-w-64 flex-1">
                     {uniqueBars.length > 1 && (
                       <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -2540,8 +2666,8 @@ export default function BeginnerPage({
                 </div>
               ) : (
                 <>
-                  {/* Flexible Fretboard Area (adapts to viewport, never pushes TabStaff off-screen) */}
-                  <div className="flex min-h-[130px] flex-1 items-center gap-3 px-3 py-1.5">
+                  {/* Flexible Fretboard Area (adapts to viewport, never pushes Hands/TabStaff off-screen) */}
+                  <div className="flex min-h-[120px] flex-1 items-center gap-3 px-3 py-1">
                     {activeChordObj && (
                       <div className="hidden shrink-0 sm:block">
                         <ChordDiagram
@@ -2551,7 +2677,7 @@ export default function BeginnerPage({
                         />
                       </div>
                     )}
-                    <div className="h-full max-h-[260px] min-w-0 flex-1">
+                    <div className="h-full max-h-[215px] min-w-0 flex-1">
                       <Fretboard
                         notes={activeNotes}
                         targetIdx={Math.min(cursorIdx, Math.max(0, activeNotes.length - 1))}
@@ -2565,6 +2691,13 @@ export default function BeginnerPage({
                         buzzIdxs={buzzIdxs}
                         maxFret={maxFretNeeded}
                       />
+                    </div>
+                  </div>
+
+                  {/* Live Animated Left & Right Hands Directly Below Fretboard */}
+                  <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/18 px-3 py-1.5">
+                    <div className="mx-auto max-w-[780px]">
+                      <HandGuideStrip compact {...liveHandsProps} />
                     </div>
                   </div>
 
@@ -2641,20 +2774,28 @@ export default function BeginnerPage({
                   </div>
                 </>
               )}
+
+              {/* For Chord / Switch / Strum stages: Live Animated Hands directly below the Chord Diagrams */}
+              {(lesson.kind === 'chord_check' ||
+                lesson.kind === 'chord_switch' ||
+                lesson.kind === 'strum') && (
+                <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/18 px-3 py-2">
+                  <div className="mx-auto max-w-[780px]">
+                    <HandGuideStrip compact {...liveHandsProps} />
+                  </div>
+                </div>
+              )}
             </div>
           </section>
           </div>
         </div>
 
-        {/* Right-Hand Docked Collapsible Teaching Sidebar (never pushes Fretboard off-screen) */}
+        {/* Right-Hand Docked Collapsible Teaching Sidebar (default open, wider & clearer!) */}
         <LessonGuidePanel
           key={lesson.id}
           lesson={lesson}
           expanded={guideExpanded}
           onToggle={() => setGuideExpanded((v) => !v)}
-          highlightLeftFinger={guideNote ? leftFingerFor(guideNote, activeNotes) : null}
-          highlightRightFinger={guideNote?.finger ?? null}
-          keepLeftFingers={liveHandCue.leftKeepFingers}
           positionTag={liveHandCue.positionTag}
           isCompleted={isLessonCompleted}
           systemPassRule={systemPassRule}

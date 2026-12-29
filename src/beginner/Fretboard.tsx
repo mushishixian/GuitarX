@@ -41,12 +41,12 @@ export default function Fretboard({
   maxFret = 12,
 }: FretboardProps) {
   const W = 860
-  const H = 320
+  const H = 338
   const labelX = 48
   const openColX = 76
   const nutX = 104
   const right = W - 20
-  const top = 38
+  const top = 58
   const rowGap = (H - top - 34) / 5
   const fretWidth = (right - nutX) / maxFret
 
@@ -76,7 +76,33 @@ export default function Fretboard({
   const inlayFrets = [3, 5, 7, 9, 12].filter((f) => f <= maxFret)
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-full w-full select-none" aria-label="吉他指板">
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-full w-full select-none"
+      aria-label="吉他指板：琴头在左、琴体在右，上弦枕在最左，空弦在上弦枕左侧，品格编号从左1品向右递增"
+    >
+      {/* Orientation cues: ← 琴头 above the open-string/nut area, 琴体 → above the rightmost fret */}
+      <text
+        x={openColX}
+        y={16}
+        textAnchor="middle"
+        fontSize={12}
+        fontWeight={700}
+        fill="var(--muted)"
+      >
+        ← 琴头
+      </text>
+      <text
+        x={noteX(maxFret)}
+        y={16}
+        textAnchor="middle"
+        fontSize={12}
+        fontWeight={700}
+        fill="var(--muted)"
+      >
+        琴体 →
+      </text>
+
       {/* Fretboard wood surface */}
       <rect
         x={nutX}
@@ -99,6 +125,10 @@ export default function Fretboard({
         fill="var(--sunken)"
         opacity={0.55}
       />
+
+      {/* Headstock/nut cue: caps extending the nut bar beyond the wood top/bottom edges */}
+      <rect x={nutX - 3.5} y={top - 16} width={7} height={9} rx={2} fill="var(--nut-fill)" />
+      <rect x={nutX - 3.5} y={top + 5 * rowGap + 7} width={7} height={9} rx={2} fill="var(--nut-fill)" />
 
       {/* Fret wires & fret numbers */}
       <text

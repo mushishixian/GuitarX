@@ -86,7 +86,7 @@ export function diagnoseNoteAttempt(
       kind: 'bad',
       reason: 'muted',
       headline: `⚠ ${pos} 没按响（闷音）`,
-      actionTip: `拇指抵住琴颈背面正中，${lfText} 指尖垂直立起贴近 ${expected.fret}品右侧品丝按实再拨`,
+      actionTip: `拇指抵住琴颈背面正中，${lfText} 指尖垂直立起贴近 ${expected.fret}品品格右端、紧贴靠琴体一侧品丝内侧按实再拨`,
     }
   }
 
@@ -226,7 +226,7 @@ export function diagnoseFinalizeNoise(
     return {
       kind: 'buzz',
       headline: `⚠ ${pos}轻微打品`,
-      actionTip: '指尖往品丝右侧挪 2–3mm 并垂直按实再拨',
+      actionTip: '指尖往品格右端、靠琴体一侧品丝内侧挪 2–3mm 并垂直按实再拨',
     }
   }
   if (fin.bleedRatio >= 0.3) {
@@ -267,7 +267,7 @@ export interface LiveHandCueInput {
   switchTargetIdx?: 0 | 1
 }
 
-const POSTURE = '拇指抵琴颈背面正中 · 手腕放松，指尖垂直立起贴品丝右侧'
+const POSTURE = '拇指抵琴颈背面正中 · 手腕放松，指尖垂直立起贴品格右端紧贴靠琴体一侧品丝内侧'
 
 function barOf(note: PracticeNote, idx: number): number {
   return note.barIdx ?? Math.floor(idx / 4)
@@ -509,8 +509,8 @@ export function computeLiveHandCue(input: LiveHandCueInput): LiveHandCue {
     const lfText = curLf ? `左${curLf}指` : '左手'
     leftAction =
       keep.length > 0
-        ? `${lfText}按实 ${strNo}弦${curNote.fret}品（贴品丝右侧垂直按），前面 ${keep.join('/')}指保留不抬、钉住别动`
-        : `${lfText}按实 ${strNo}弦${curNote.fret}品（指尖垂直立起、贴品丝右侧）`
+        ? `${lfText}按实 ${strNo}弦${curNote.fret}品（贴品格右端垂直按，紧贴靠琴体一侧品丝内侧），前面 ${keep.join('/')}指保留不抬、钉住别动`
+        : `${lfText}按实 ${strNo}弦${curNote.fret}品（指尖垂直立起、贴品格右端紧贴靠琴体一侧品丝内侧）`
   }
 
   const rightAction = rightFingerLabel(curNote.finger, strNo)

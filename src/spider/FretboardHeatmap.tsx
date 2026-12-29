@@ -101,6 +101,7 @@ export default function FretboardHeatmap({
           <div>
             <h4 className="text-sm font-bold text-[var(--text)] sm:text-base">指板薄弱区热力图（全指板 1弦→6弦 × 1–12品）</h4>
             <p className="mt-0.5 text-xs leading-relaxed text-[var(--faint)] sm:text-sm">一眼定位哪根弦、哪个品格容易打品、串弦或闷音</p>
+            <span className="mt-1.5 inline-flex rounded-full border border-[var(--border)] bg-[var(--panel)] px-2 py-0.5 text-[11px] font-semibold text-[var(--muted)]">← 琴头（低品） · 琴体（高品）→</span>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 text-xs text-[var(--faint)]">
             <span className="inline-flex items-center gap-1"><span className="size-2.5 rounded-sm bg-emerald-500/70" />干净</span>
@@ -154,7 +155,7 @@ export default function FretboardHeatmap({
                       <div
                         key={fret}
                         title={tooltip}
-                        className={`flex flex-col items-center justify-center rounded-lg border px-1.5 py-2 text-center transition-colors sm:py-2.5 ${st.cls}`}
+                        className={`flex flex-col items-center justify-center rounded-lg border px-1.5 py-2 text-center transition-colors sm:py-2.5 ${st.cls} ${fret === 1 ? 'border-l-2 border-l-[var(--nut-fill)]' : ''}`}
                       >
                         <span className="text-xs font-bold leading-tight">{st.label}</span>
                         <span className="mt-1 text-[11px] leading-tight opacity-85 tabular-nums">{st.sub}</span>
@@ -199,6 +200,7 @@ export default function FretboardHeatmap({
         <div>
           <h4 className="text-sm font-bold text-[var(--text)] sm:text-base">指板薄弱区热力图（1弦→6弦 × 1–4指）</h4>
           <p className="mt-0.5 text-xs leading-relaxed text-[var(--faint)] sm:text-sm">一眼定位哪根弦、哪个品格容易打品、串弦或闷音</p>
+          <span className="mt-1.5 inline-flex rounded-full border border-[var(--border)] bg-[var(--panel)] px-2 py-0.5 text-[11px] font-semibold text-[var(--muted)]">← 琴头（低品） · 琴体（高品）→</span>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 text-xs text-[var(--faint)]">
           <span className="inline-flex items-center gap-1"><span className="size-2.5 rounded-sm bg-emerald-500/70" />干净</span>
@@ -237,7 +239,7 @@ export default function FretboardHeatmap({
                   <span className="text-xs font-normal text-[var(--faint)]">{STRING_TAG[sIdx]}</span>
                 </div>
 
-                {FINGERS.map((f) => {
+                {FINGERS.map((f, idx) => {
                   const matched = report.rows.filter((r) => r.stringIdx === sIdx && r.finger === f)
                   const st = cellStyle(matched)
                   const tooltip = matched.length
@@ -256,7 +258,7 @@ export default function FretboardHeatmap({
                     <div
                       key={f}
                       title={tooltip}
-                      className={`flex flex-col items-center justify-center rounded-lg border px-2 py-3 text-center transition-colors sm:py-3.5 ${st.cls}`}
+                      className={`flex flex-col items-center justify-center rounded-lg border px-2 py-3 text-center transition-colors sm:py-3.5 ${st.cls} ${startFret === 1 && idx === 0 ? 'border-l-2 border-l-[var(--nut-fill)]' : ''}`}
                     >
                       <span className="text-xs font-bold leading-tight sm:text-sm">{st.label}</span>
                       <span className="mt-1 text-[11px] leading-tight opacity-85 tabular-nums sm:text-xs">{st.sub}</span>

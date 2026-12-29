@@ -42,6 +42,7 @@ import { midiToFrequency } from '@/audio/synth'
 import AiCoachDrawer from '@/beginner/AiCoachDrawer'
 import AudioControlBar from '@/beginner/AudioControlBar'
 import Fretboard, { type DetectedMarker, type LabelMode } from '@/beginner/Fretboard'
+import { HandGuideStrip } from '@/beginner/HandDiagrams'
 import TabStaff from '@/beginner/TabStaff'
 import { evaluateExercise, type EvalReport, type RecordedAttempt } from '@/beginner/evaluation'
 import {
@@ -385,6 +386,11 @@ export default function SpiderWalkPage({
     lastCents: number | null
   }>({ count: 0, noiseCount: 0, bpm: null, lastText: null, lastCents: null })
   const [freeMarkers, setFreeMarkers] = useState<DetectedMarker[]>([])
+  const [freeLastHand, setFreeLastHand] = useState<{
+    stringIdx: number
+    fret: number
+    seq: number
+  } | null>(null)
   const [demoIdxs, setDemoIdxs] = useState<number[]>([])
   const [demoPlaying, setDemoPlaying] = useState(false)
   const [feedback, setFeedback] = useState<InlineFeedback | null>(null)
@@ -501,7 +507,7 @@ export default function SpiderWalkPage({
           : ''
       }`,
       targetBpm: bpm,
-      tips: ['指尖垂直立起紧贴品丝后方', '下一根手指落下前保留前一指按住'],
+      tips: ['指尖垂直立起贴品格右端紧贴靠琴体一侧品丝内侧', '下一根手指落下前保留前一指按住'],
       guide: {
         purpose: '每天练琴前用爬格子激活左手独立性、跨弦连贯度与杂音控制。',
         whatYouLearn: ['1–4指按品发力均匀度', '打品杂音与串弦余音止音控制', '换弦无停顿的节奏稳定性'],
@@ -961,6 +967,7 @@ export default function SpiderWalkPage({
     freeNoteIdToIdxRef.current.clear()
     lastFreePosRef.current = null
     setFreeMarkers([])
+    setFreeLastHand(null)
     setFreeLive({ count: 0, noiseCount: 0, bpm: null, lastText: null, lastCents: null })
 
     if (events.length === 0) {
@@ -1213,6 +1220,11 @@ export default function SpiderWalkPage({
         freeNoteIdToIdxRef.current.set(ev.id, freeIdx)
         if (inferred) {
           lastFreePosRef.current = { stringIdx: inferred.stringIdx, fret: inferred.fret }
+          setFreeLastHand((prev) => ({
+            stringIdx: inferred.stringIdx,
+            fret: inferred.fret,
+            seq: (prev?.seq ?? 0) + 1,
+          }))
         }
         setFreeMarkers((prev) => upsertFreeMarker(prev, provisional))
         setFreeLive(freeLiveSnapshot(freeEventsRef.current))
@@ -1650,6 +1662,7 @@ export default function SpiderWalkPage({
     freeNoteIdToIdxRef.current.clear()
     lastFreePosRef.current = null
     setFreeMarkers([])
+    setFreeLastHand(null)
     setFreeLive({ count: 0, noiseCount: 0, bpm: null, lastText: null, lastCents: null })
     errorIdxsRef.current.clear()
     setErrorIdxs(new Set())
@@ -2678,8 +2691,8 @@ export default function SpiderWalkPage({
                 )}
 
                 {/* Flexible Fretboard Area */}
-                <div className="flex min-h-[180px] flex-1 items-center justify-center px-3 py-2">
-                  <div className="h-full max-h-[340px] w-full">
+                <div className="flex min-h-[130px] flex-1 items-center justify-center px-3 py-1.5">
+                  <div className="h-full max-h-[245px] w-full">
                     <Fretboard
                       notes={isFreeActive ? [] : activeNotes}
                       targetIdx={isFreeActive ? -1 : Math.min(cursorIdx, Math.max(0, activeNotes.length - 1))}
@@ -2693,6 +2706,76 @@ export default function SpiderWalkPage({
                       buzzIdxs={buzzIdxs}
                       maxFret={maxFretNeeded}
                     />
+                  </div>
+                </div>
+
+                {/* Live Animated Left & Right Hands Directly Below Fretboard */}
+                <div className="shrink-0 border-t border-[var(--border)] bg-[var(--sunken)]/18 px-3 py-1.5">
+                  <div className="mx-auto max-w-[780px]">
+                    {(() => {
+                      const stepIdx = demoIdxs[0] ?? cursorIdx
+                      if (isFreeActive) {
+                        const fStr = freeLastHand?.stringIdx ?? null
+                        const fFret = freeLastHand?.fret ?? null
+                        const freeBase =
+                          fFret !== null && fFret >= 1 ? Math.floor((fFret - 1) / 4) * 4 + 1 : startFret
+                        const freeFinger =
+                          fFret !== null && fFret >= 1
+                            ? Math.max(1, Math.min(4, fFret - freeBase + 1))
+                            : null
+                        const seq = freeLastHand?.seq ?? 0
+                        return (
+                          <HandGuideStrip
+                            compact
+                            mode="pick"
+                            activeLeftFingers={[1, 2, 3, 4]}
+                            activeRightFingers={['i', 'm']}
+                            highlightLeftFinger={freeFinger}
+                            highlightRightFinger={seq % 2 === 0 ? 'i' : 'm'}
+                            targetStringIdx={fStr}
+                            targetFret={fFret}
+                            baseFret={freeBase}
+                            strokeDir={seq % 2 === 0 ? 'down' : 'up'}
+                            actionKey={`free-${seq}`}
+                          />
+                        )
+                      }
+                      const curLf = guideNote ? leftFingerFor(guideNote, activeNotes) : null
+                      const spiderBase =
+                        guideNote && guideNote.fret >= 1
+                          ? fullNeck
+                            ? Math.floor((guideNote.fret - 1) / 4) * 4 + 1
+                            : startFret
+                          : startFret
+                      // Ascending keep-fingers (保留指): earlier lower fingers on the same string stay down.
+                      const keepSet = new Set<number>()
+                      if (guideNote && curLf !== null) {
+                        for (let k = Math.max(0, stepIdx - 3); k < stepIdx; k++) {
+                          const prev = activeNotes[k]
+                          if (!prev || prev.stringIdx !== guideNote.stringIdx) continue
+                          const pf = leftFingerFor(prev, activeNotes)
+                          if (pf !== null && pf < curLf && prev.fret < guideNote.fret) {
+                            keepSet.add(pf)
+                          }
+                        }
+                      }
+                      return (
+                        <HandGuideStrip
+                          compact
+                          mode="pick"
+                          activeLeftFingers={[1, 2, 3, 4]}
+                          activeRightFingers={['i', 'm']}
+                          highlightLeftFinger={curLf}
+                          highlightRightFinger={guideNote?.finger ?? (stepIdx % 2 === 0 ? 'i' : 'm')}
+                          keepLeftFingers={keepSet.size > 0 ? [...keepSet].sort((a, b) => a - b) : null}
+                          targetStringIdx={guideNote?.stringIdx ?? null}
+                          targetFret={guideNote?.fret ?? null}
+                          baseFret={spiderBase}
+                          strokeDir={stepIdx % 2 === 0 ? 'down' : 'up'}
+                          actionKey={`sp-${stepIdx}-${guideNote?.stringIdx ?? ''}-${guideNote?.fret ?? ''}`}
+                        />
+                      )
+                    })()}
                   </div>
                 </div>
 

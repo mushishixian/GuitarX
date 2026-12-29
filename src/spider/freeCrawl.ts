@@ -864,7 +864,7 @@ export function evaluateFreeSpiderCrawl(
   ]
   if (buzzCount > 0) {
     coaching.push(
-      `检测到 ${buzzCount} 处打品（${uniqueSpots(buzzRows, 4)}）：指尖尽量紧贴金属品丝后方垂直按弦，不要按在品格太靠左的位置。`,
+      `检测到 ${buzzCount} 处打品（${uniqueSpots(buzzRows, 4)}）：指尖尽量贴品格右端紧贴靠琴体一侧品丝内侧垂直按弦，不要按在品格太靠左（靠琴头）的位置。`,
     )
   }
   if (bleedCount > 0) {

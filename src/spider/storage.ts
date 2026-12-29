@@ -17,6 +17,7 @@ export interface SpiderPrefs {
   dailyGoal: number
   fullNeck: boolean
   guideExpanded: boolean
+  guideDefaultV2?: boolean
 }
 
 export const DEFAULT_SPIDER_PREFS: SpiderPrefs = {
@@ -27,7 +28,8 @@ export const DEFAULT_SPIDER_PREFS: SpiderPrefs = {
   stringScope: 'all',
   dailyGoal: 3,
   fullNeck: false,
-  guideExpanded: false,
+  guideExpanded: true,
+  guideDefaultV2: true,
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -162,6 +164,10 @@ export function loadLatestSpiderReport(
 
 export function loadSpiderPrefs(): SpiderPrefs {
   const raw = readJson<Partial<SpiderPrefs>>(PREFS_KEY, {})
+  const migratedGuide =
+    raw.guideDefaultV2 === true && typeof raw.guideExpanded === 'boolean'
+      ? raw.guideExpanded
+      : DEFAULT_SPIDER_PREFS.guideExpanded
   return {
     pattern: raw.pattern ?? DEFAULT_SPIDER_PREFS.pattern,
     startFret: typeof raw.startFret === 'number' && raw.startFret >= 1 && raw.startFret <= 12 ? raw.startFret : DEFAULT_SPIDER_PREFS.startFret,
@@ -170,12 +176,13 @@ export function loadSpiderPrefs(): SpiderPrefs {
     stringScope: raw.stringScope && raw.stringScope !== 'custom' ? raw.stringScope : 'all',
     dailyGoal: typeof raw.dailyGoal === 'number' && raw.dailyGoal >= 1 && raw.dailyGoal <= 10 ? raw.dailyGoal : DEFAULT_SPIDER_PREFS.dailyGoal,
     fullNeck: raw.fullNeck === true,
-    guideExpanded: typeof raw.guideExpanded === 'boolean' ? raw.guideExpanded : DEFAULT_SPIDER_PREFS.guideExpanded,
+    guideExpanded: migratedGuide,
+    guideDefaultV2: true,
   }
 }
 
 export function saveSpiderPrefs(prefs: Partial<SpiderPrefs>): SpiderPrefs {
-  const merged = { ...loadSpiderPrefs(), ...prefs }
+  const merged = { ...loadSpiderPrefs(), ...prefs, guideDefaultV2: true }
   writeJson(PREFS_KEY, merged)
   return merged
 }

@@ -170,3 +170,146 @@
 .gx-pop {
   animation: gx-pop 0.16s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+@keyframes gx-finger-tap {
+  0% {
+    transform: translateY(7px) scale(0.96);
+  }
+  45% {
+    transform: translateY(-2px) scale(1.04);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes gx-pluck-down {
+  0% {
+    transform: translate(0, -5px);
+  }
+  38% {
+    transform: translate(3px, 6px) scale(1.04);
+  }
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+}
+
+@keyframes gx-pluck-up {
+  0% {
+    transform: translate(0, 5px);
+  }
+  38% {
+    transform: translate(-2px, -6px) scale(1.04);
+  }
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+}
+
+@keyframes gx-strum-down {
+  0% {
+    transform: translateY(-16px);
+    opacity: 0.7;
+  }
+  55% {
+    transform: translateY(14px);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes gx-strum-up {
+  0% {
+    transform: translateY(16px);
+    opacity: 0.7;
+  }
+  55% {
+    transform: translateY(-14px);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes gx-string-vibrate {
+  0% {
+    transform: translateY(0);
+  }
+  16% {
+    transform: translateY(-2px);
+  }
+  32% {
+    transform: translateY(1.8px);
+  }
+  48% {
+    transform: translateY(-1.2px);
+  }
+  64% {
+    transform: translateY(0.9px);
+  }
+  80% {
+    transform: translateY(-0.4px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes gx-contact-ripple {
+  0% {
+    transform: scale(0.65);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+.gx-finger-tap {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gx-finger-tap 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gx-pluck-down {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gx-pluck-down 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gx-pluck-up {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gx-pluck-up 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gx-strum-down {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gx-strum-down 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gx-strum-up {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gx-strum-up 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gx-string-vibrate {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gx-string-vibrate 0.34s ease-out;
+}
+
+.gx-contact-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gx-contact-ripple 0.55s ease-out forwards;
+}

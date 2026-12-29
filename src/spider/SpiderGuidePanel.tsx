@@ -1,7 +1,7 @@
 import { BookOpen, CheckCircle2, ChevronDown, ChevronUp, Info, PanelRightClose } from 'lucide-react'
 import { useState } from 'react'
 
-import { HandGuideStrip } from '@/beginner/HandDiagrams'
+import { FretPositionMini } from '@/beginner/HandDiagrams'
 import type { SpiderPatternDef } from '@/beginner/lessons'
 
 interface SpiderGuidePanelProps {
@@ -46,16 +46,16 @@ export default function SpiderGuidePanel({
 
       <aside
         aria-label="爬格子文字教程"
-        className="fixed inset-y-0 right-0 z-30 flex w-[340px] max-w-[90vw] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--panel)] shadow-xl lg:static lg:z-auto lg:w-[348px] lg:max-w-none lg:shadow-none xl:w-[376px]"
+        className="fixed inset-y-0 right-0 z-30 flex w-[380px] max-w-[92vw] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--panel)] shadow-xl lg:static lg:z-auto lg:w-[392px] lg:max-w-none lg:shadow-none xl:w-[432px]"
       >
         {/* Docked Panel Header */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--sunken)]/45 px-3.5 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--sunken)]/45 px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
             <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-[rgb(var(--acc)/0.14)] text-[rgb(var(--acc))]">
               <BookOpen className="size-4" aria-hidden />
             </span>
             <div className="min-w-0">
-              <h2 className="truncate text-xs font-bold text-[var(--text)]">爬格子文字教程</h2>
+              <h2 className="truncate text-sm font-bold text-[var(--text)]">爬格子教学说明</h2>
               <p className="truncate text-[11px] text-[var(--faint)] tabular-nums">
                 {patternDef.shortLabel} · {scopeLabel} · {subdivision === 'eighth' ? '八分' : '四分'} · {bpm} BPM
               </p>
@@ -66,7 +66,7 @@ export default function SpiderGuidePanel({
             type="button"
             onClick={onToggle}
             title="收起教程侧栏"
-            className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:bg-[var(--sunken)] hover:text-[var(--text)]"
+            className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:bg-[var(--sunken)] hover:text-[var(--text)]"
           >
             <PanelRightClose className="size-3.5" aria-hidden />
             <span>收起</span>
@@ -74,14 +74,17 @@ export default function SpiderGuidePanel({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 space-y-2.5 overflow-y-auto p-3 [scrollbar-width:thin]">
-          {/* Left/right hand diagrams (compact, stacked for the narrow sidebar) */}
-          <HandGuideStrip compact mode="pick" activeLeftFingers={[1, 2, 3, 4]} activeRightFingers={['i', 'm']} />
-
+        <div className="flex-1 space-y-3 overflow-y-auto p-3.5 [scrollbar-width:thin]">
           {/* Context Tip */}
-          <div className="flex items-start gap-1.5 rounded-lg border border-[rgb(var(--acc)/0.35)] bg-[rgb(var(--acc)/0.08)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text)]">
-            <Info className="mt-0.5 size-3.5 shrink-0 text-[rgb(var(--acc))]" aria-hidden />
+          <div className="flex items-start gap-2 rounded-xl border border-[rgb(var(--acc)/0.35)] bg-[rgb(var(--acc)/0.08)] px-3 py-2.5 text-xs leading-relaxed text-[var(--text)] sm:text-[13px]">
+            <Info className="mt-0.5 size-4 shrink-0 text-[rgb(var(--acc))]" aria-hidden />
             <span>{tipText}</span>
+          </div>
+
+          {/* Side-view Fret Position Comparison */}
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--sunken)]/45 p-3">
+            <h3 className="mb-2 text-xs font-bold text-[var(--text)] sm:text-[13px]">按品位置正误对比（防打品/闷音）</h3>
+            <FretPositionMini />
           </div>
 
           {/* Free Crawl Mode */}
@@ -116,9 +119,9 @@ export default function SpiderGuidePanel({
             <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--muted)]">
               <li>拇指抵琴颈背面中线偏下，掌心留出空隙不贴死琴颈；</li>
               <li>
-                指尖垂直立起，紧贴品丝
-                <strong className="font-semibold text-[var(--text)]">靠琴体一侧</strong>
-                按实（不要按在品格正中或偏左）；
+                指尖垂直立起，贴品格右端，
+                <strong className="font-semibold text-[var(--text)]">紧贴靠琴体一侧品丝内侧</strong>
+                按实（不要按在品格正中或偏左靠琴头）；
               </li>
               <li>
                 <strong className="font-semibold text-[var(--text)]">保留指原则</strong>
@@ -209,7 +212,7 @@ export default function SpiderGuidePanel({
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--panel)]/80 px-2.5 py-1.5">
                   <span className="block font-bold text-amber-600 dark:text-amber-300">打品滋滋声</span>
                   <span className="text-[var(--muted)]">
-                    手指太偏左或按压力不足 → 向右贴近品丝、指尖立直再试。
+                    手指太偏左靠琴头或按压力不足 → 往品格右端贴近靠琴体一侧品丝内侧、指尖立直再试。
                   </span>
                 </div>
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--panel)]/80 px-2.5 py-1.5">

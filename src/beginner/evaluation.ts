@@ -771,7 +771,7 @@ export function evaluateExercise(
         .map((r) => `${6 - (r.stringIdx ?? 0)}弦${r.fret ?? ''}品(${r.finger})`)
         .join('、')
       coaching.push(
-        `检测到 ${buzzCount} 处打品/杂音（${spots}）：指尖尽量紧贴金属品丝后方垂直按弦，不要按在品格太靠左的位置。`,
+        `检测到 ${buzzCount} 处打品/杂音（${spots}）：指尖尽量贴品格右端紧贴靠琴体一侧品丝内侧垂直按弦，不要按在品格太靠左（靠琴头）的位置。`,
       )
     }
     if (bleedCount > 0) {
@@ -1065,7 +1065,7 @@ export function evaluateSimpleRun(
   } else if (slowBoundaryBar !== null) {
     nextTip = `第 ${slowBoundaryBar + 1} 小节开头换弦/换和弦略慢，提前半拍准备左手。`
   } else if (mutedStrings.length > 0) {
-    nextTip = `${mutedStrings.join('、')} 有闷音，检查左手指尖是否立起、贴近品丝后方。`
+    nextTip = `${mutedStrings.join('、')} 有闷音，检查左手指尖是否立起、贴品格右端紧贴靠琴体一侧品丝内侧。`
   } else if (passed) {
     nextTip = '这组已经过关！可以点右上角「下一课」继续，或把速度调高 5 BPM 巩固。'
   } else {

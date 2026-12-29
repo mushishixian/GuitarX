@@ -514,7 +514,7 @@ export function buildSpiderRecommendations(
       severity: m.buzzCount >= 3 || report.mutedNotes >= 2 ? 'high' : 'medium',
       category: 'buzz',
       title: `消除打品/闷音：${labels}`,
-      reason: `发现 ${m.buzzCount} 处打品杂音、${report.mutedNotes} 处闷音，建议降速单练这两根弦，指尖紧贴品丝后方垂直按实。`,
+      reason: `发现 ${m.buzzCount} 处打品杂音、${report.mutedNotes} 处闷音，建议降速单练这两根弦，指尖贴品格右端紧贴靠琴体一侧品丝内侧垂直按实。`,
       actionLabel: `强化 ${labels}`,
       drill: {
         pattern: '1234-up',

@@ -1,16 +1,30 @@
-import { ChevronDown, ChevronUp } from 'lucide-react'
-import { useState } from 'react'
+import { useId } from 'react'
 
 /**
- * Left/right hand teaching diagrams (pure SVG, theme-token driven).
- * Left hand: back-of-hand / fretboard-side view, thumb (T) on the LEFT
- * supporting the neck back, then 1 index -> 2 middle -> 3 ring -> 4 pinky.
- * Right hand: top-down playing view, thumb (p) on the LEFT over the low
- * strings, then i -> m -> a -> relaxed pinky; 6th (thickest) string on TOP.
- * Finger colours match ChordDiagram.tsx exactly.
+ * Studio-illustrated animated left & right hand visualizers + teaching mini-diagrams.
+ * Uses transparent, anatomically accurate human hand illustrations
+ * (`/assets/hands/left-hand.png` & `/assets/hands/right-hand.png`) overlaid on
+ * crisp live SVG fretboards & vibrating guitar strings.
+ *
+ * Unified orientation across ALL diagrams:
+ *   LEFT  = ← 琴头 (headstock / nut / low frets)
+ *   RIGHT = 琴体 → (body / bridge / higher frets)
  */
 
 export type RightHandMode = 'fingerstyle' | 'strum' | 'pick'
+
+export interface LeftFingerContact {
+  /** 1 = 食指, 2 = 中指, 3 = 无名指, 4 = 小指 */
+  finger: number
+  /** 0 = 6弦 E .. 5 = 1弦 e */
+  stringIdx: number
+  /** Fret number (1..15) */
+  fret: number
+  /** Highlight as the currently active / just-struck finger */
+  active?: boolean
+  /** Keep finger held down (保留指) */
+  keep?: boolean
+}
 
 const LEFT_FINGER_COLORS: Record<number, string> = {
   1: '#0284c7', // sky 食指
@@ -26,119 +40,84 @@ const RIGHT_FINGER_COLORS: Record<string, string> = {
   a: '#10b981', // emerald 无名指 -> 1弦
 }
 
-const LEFT_THUMB_COLOR = '#64748b' // slate 拇指托背
-const SKIN_FILL = 'var(--panel)'
-const SKIN_STROKE = 'var(--border2)'
+const LEFT_THUMB_COLOR = '#64748b'
 
-function FingertipBadge({
-  cx,
-  cy,
-  label,
-  color,
-  highlighted,
-  dashed = false,
-  keep = false,
-}: {
-  cx: number
-  cy: number
-  label: string
-  color: string
-  highlighted?: boolean
-  dashed?: boolean
-  keep?: boolean
-}) {
-  return (
-    <g>
-      {highlighted && (
-        <>
-          <circle cx={cx} cy={cy} r={17} fill="none" stroke={color} strokeWidth={2.5} className="gx-pulse-ring" />
-          <circle cx={cx} cy={cy} r={14} fill={color} opacity={0.22} />
-        </>
-      )}
-      {keep && !highlighted && (
-        <>
-          <circle cx={cx} cy={cy} r={14.5} fill="none" stroke="#f59e0b" strokeWidth={2.2} />
-          <circle cx={cx + 11} cy={cy - 11} r={6.5} fill="#f59e0b" stroke="#ffffff" strokeWidth={1.2} />
-          <text x={cx + 11} y={cy - 8} textAnchor="middle" fontSize={8.5} fontWeight={800} fill="#ffffff">
-            留
-          </text>
-        </>
-      )}
-      <circle
-        cx={cx}
-        cy={cy}
-        r={11}
-        fill={dashed ? 'none' : color}
-        stroke={dashed ? 'var(--faint)' : '#ffffff'}
-        strokeWidth={dashed ? 1.6 : 1.6}
-        strokeDasharray={dashed ? '3 3' : undefined}
-      />
-      {!dashed && (
-        <path
-          d={`M ${cx - 5} ${cy - 6} Q ${cx} ${cy - 10} ${cx + 5} ${cy - 6}`}
-          fill="none"
-          stroke="#ffffff"
-          strokeWidth={1.4}
-          strokeLinecap="round"
-          opacity={0.65}
-        />
-      )}
-      <text
-        x={cx}
-        y={cy + 4}
-        textAnchor="middle"
-        fontSize={label.length > 1 ? 10 : 12}
-        fontWeight={800}
-        fill={dashed ? 'var(--faint)' : '#ffffff'}
-      >
-        {label}
-      </text>
-    </g>
-  )
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v))
 }
 
-/** Side-view mini comparison: correct (tight to the fret wire) vs buzzing. */
-function FretPositionMini() {
+/**
+ * Side-view mini comparison: ← 琴头 on the left, 琴体 → on the right.
+ * Displayed inside teaching panels (LessonGuidePanel / SpiderGuidePanel).
+ */
+export function FretPositionMini() {
   return (
-    <div className="mt-2 grid grid-cols-2 gap-1.5" aria-label="按品位置侧视对比：正确应紧贴品丝靠琴体一侧，易错是偏左太扁平">
+    <div
+      className="grid grid-cols-2 gap-2"
+      aria-label="按品位置侧视对比：琴头在左、琴体在右，正确应贴品格右端紧贴靠琴体一侧品丝内侧，易错是偏左靠琴头手指塌平打品"
+    >
       {/* Correct */}
-      <div className="min-w-0 rounded-lg border border-emerald-500/35 bg-[var(--panel)]/65 px-1.5 py-1.5">
-        <svg viewBox="0 0 160 72" className="h-auto w-full select-none" role="img" aria-label="按品位置正确示范：指尖垂直立起，紧贴品丝靠琴体一侧按实，实音干净">
-          <rect x={8} y={44} width={144} height={13} rx={3} fill="var(--fret-wood)" stroke="var(--border)" />
-          <rect x={84} y={32} width={5} height={25} fill="var(--fret-wire)" stroke="var(--muted)" strokeWidth={0.8} />
-          <rect x={28} y={36} width={4} height={21} fill="var(--fret-wire)" opacity={0.5} />
-          <line x1={8} y1={41} x2={152} y2={41} stroke="var(--string-metal)" strokeWidth={2.2} strokeLinecap="round" />
-          <rect x={98} y={5} width={18} height={37} rx={9} fill={SKIN_FILL} stroke={SKIN_STROKE} strokeWidth={1.4} />
-          <path d="M100 22 Q107 25 114 22" fill="none" stroke="var(--border)" strokeWidth={1.2} />
-          <circle cx={107} cy={41} r={4.5} fill={LEFT_FINGER_COLORS[1]} stroke="#ffffff" strokeWidth={1.1} />
-          <text x={150} y={24} textAnchor="end" fontSize={9} fill="var(--faint)" fontWeight={600}>琴体→</text>
-          <text x={86.5} y={68} textAnchor="middle" fontSize={9} fill="var(--muted)">品丝</text>
+      <div className="min-w-0 rounded-xl border border-emerald-500/35 bg-[var(--panel)]/80 p-2">
+        <svg
+          viewBox="0 0 160 74"
+          className="h-auto w-full select-none"
+          role="img"
+          aria-label="按品位置正确示范：琴头在左、琴体在右，指尖垂直立起贴品格右端，紧贴靠琴体一侧品丝内侧按实，实音干净"
+        >
+          <text x={6} y={11} fontSize={9.5} fill="var(--faint)" fontWeight={700}>← 琴头</text>
+          <text x={154} y={11} textAnchor="end" fontSize={9.5} fill="var(--faint)" fontWeight={700}>琴体 →</text>
+          <rect x={8} y={46} width={144} height={13} rx={3} fill="var(--fret-wood)" stroke="var(--border)" />
+          <rect x={32} y={46} width={86} height={13} fill="#10b981" opacity={0.18} />
+          <rect x={28} y={38} width={4} height={21} fill="var(--fret-wire)" opacity={0.65} />
+          <rect x={118} y={34} width={5} height={25} fill="var(--fret-wire)" stroke="var(--muted)" strokeWidth={0.8} />
+          <line x1={8} y1={43} x2={152} y2={43} stroke="var(--string-metal)" strokeWidth={2.2} strokeLinecap="round" />
+          <path
+            d="M94 6 C94 6 111 6 111 16 L110 38 C109 43 96 43 95 38 Z"
+            fill="#eccab3"
+            stroke="#b58363"
+            strokeWidth={1.3}
+          />
+          <path d="M97 22 Q102.5 25 108 22" fill="none" stroke="#c39274" strokeWidth={1.1} />
+          <circle cx={102.5} cy={43} r={4.5} fill={LEFT_FINGER_COLORS[1]} stroke="#ffffff" strokeWidth={1.2} />
+          <text x={120.5} y={70} textAnchor="middle" fontSize={9.5} fill="var(--muted)" fontWeight={600}>品丝</text>
         </svg>
-        <p className="mt-1 text-[11px] leading-tight text-[var(--muted)]">
-          <span className="font-bold text-emerald-600 dark:text-emerald-300">✓ 贴品丝右侧</span>
-          <span className="ml-1 text-[var(--text)]">实音干净</span>
+        <p className="mt-1 text-[11px] leading-snug text-[var(--muted)]">
+          <span className="font-bold text-emerald-600 dark:text-emerald-300">✓ 贴品格右端</span>
+          <span className="ml-1 text-[var(--text)]">立起按实 · 实音干净</span>
         </p>
       </div>
-      {/* Buzzing / wrong */}
-      <div className="min-w-0 rounded-lg border border-amber-500/40 bg-[var(--panel)]/65 px-1.5 py-1.5">
-        <svg viewBox="0 0 160 72" className="h-auto w-full select-none" role="img" aria-label="按品位置错误示范：手指偏左太扁平，离品丝过远，容易滋滋声打品或闷音">
-          <rect x={8} y={44} width={144} height={13} rx={3} fill="var(--fret-wood)" stroke="var(--border)" />
-          <rect x={84} y={32} width={5} height={25} fill="var(--fret-wire)" stroke="var(--muted)" strokeWidth={0.8} />
-          <rect x={28} y={36} width={4} height={21} fill="var(--fret-wire)" opacity={0.5} />
-          <line x1={8} y1={41} x2={152} y2={41} stroke="var(--string-metal)" strokeWidth={2.2} strokeLinecap="round" />
-          <g transform="rotate(36 66 42)">
-            <rect x={57} y={4} width={18} height={39} rx={9} fill={SKIN_FILL} stroke={SKIN_STROKE} strokeWidth={1.4} />
-            <path d="M59 22 Q66 25 73 22" fill="none" stroke="var(--border)" strokeWidth={1.2} />
+      {/* Wrong */}
+      <div className="min-w-0 rounded-xl border border-amber-500/40 bg-[var(--panel)]/80 p-2">
+        <svg
+          viewBox="0 0 160 74"
+          className="h-auto w-full select-none"
+          role="img"
+          aria-label="按品位置错误示范：琴头在左、琴体在右，手指偏左靠琴头塌平，离靠琴体一侧品丝过远，琴弦在右侧品丝处打品或闷音"
+        >
+          <text x={6} y={11} fontSize={9.5} fill="var(--faint)" fontWeight={700}>← 琴头</text>
+          <text x={154} y={11} textAnchor="end" fontSize={9.5} fill="var(--faint)" fontWeight={700}>琴体 →</text>
+          <rect x={8} y={46} width={144} height={13} rx={3} fill="var(--fret-wood)" stroke="var(--border)" />
+          <rect x={32} y={46} width={86} height={13} fill="#f59e0b" opacity={0.14} />
+          <rect x={28} y={38} width={4} height={21} fill="var(--fret-wire)" opacity={0.65} />
+          <rect x={118} y={34} width={5} height={25} fill="var(--fret-wire)" stroke="var(--muted)" strokeWidth={0.8} />
+          <line x1={8} y1={43} x2={152} y2={43} stroke="var(--string-metal)" strokeWidth={2.2} strokeLinecap="round" />
+          <g transform="rotate(38 48 43)">
+            <path
+              d="M40 6 C40 6 56 6 56 16 L55 39 C54 44 42 44 41 39 Z"
+              fill="#eccab3"
+              stroke="#b58363"
+              strokeWidth={1.3}
+            />
           </g>
-          <ellipse cx={62} cy={42} rx={13} ry={4} fill={SKIN_FILL} stroke={SKIN_STROKE} strokeWidth={1.2} />
-          <path d="M38 30 q4 4 0 8 M43 27 q6 6 0 13" fill="none" stroke="#f59e0b" strokeWidth={1.5} strokeLinecap="round" />
-          <circle cx={62} cy={42} r={3.6} fill="#f59e0b" stroke="#ffffff" strokeWidth={1} />
-          <text x={150} y={24} textAnchor="end" fontSize={9} fill="var(--faint)" fontWeight={600}>琴体→</text>
-          <text x={86.5} y={68} textAnchor="middle" fontSize={9} fill="var(--muted)">品丝</text>
+          <ellipse cx={48} cy={43} rx={12} ry={3.8} fill="#eccab3" stroke="#b58363" strokeWidth={1.1} />
+          <path d="M96 31 q4 4 0 8 M103 28 q6 6 0 13" fill="none" stroke="#f59e0b" strokeWidth={1.6} strokeLinecap="round" />
+          <circle cx={48} cy={43} r={3.6} fill="#f59e0b" stroke="#ffffff" strokeWidth={1} />
+          <circle cx={112} cy={43} r={3.2} fill="#f59e0b" stroke="#ffffff" strokeWidth={1} />
+          <text x={120.5} y={70} textAnchor="middle" fontSize={9.5} fill="var(--muted)" fontWeight={600}>品丝</text>
         </svg>
-        <p className="mt-1 text-[11px] leading-tight text-[var(--muted)]">
-          <span className="font-bold text-amber-600 dark:text-amber-300">× 偏左太扁</span>
-          <span className="ml-1 text-[var(--text)]">打品/闷音</span>
+        <p className="mt-1 text-[11px] leading-snug text-[var(--muted)]">
+          <span className="font-bold text-amber-600 dark:text-amber-300">× 偏左靠琴头</span>
+          <span className="ml-1 text-[var(--text)]">塌平易打品/闷音</span>
         </p>
       </div>
     </div>
@@ -146,27 +125,58 @@ function FretPositionMini() {
 }
 
 export interface LeftHandDiagramProps {
-  /** 本课涉及的左手指（1-4）；不传/空数组 = 全部正常亮度。0/'T' 不用于此数组。 */
   activeFingers?: number[] | null
-  /** 别名（与 HandGuideStrip 的命名一致）。 */
   activeLeftFingers?: number[] | null
-  /** 当前音对应的左手指（1-4；0 或 'T' 表示拇指托背）。 */
   highlightFinger?: number | 'T' | null
   highlightLeftFinger?: number | 'T' | null
-  /** 保留指（1-4）：已按住不抬的手指，琥珀圈「留」高亮。 */
   keepFingers?: number[] | null
   keepLeftFingers?: number[] | null
+  /** 0 = 6弦 E .. 5 = 1弦 e */
+  targetStringIdx?: number | null
+  /** 0 = 空弦, 1..15 = 品位 */
+  targetFret?: number | null
+  baseFret?: number | null
+  pressedContacts?: LeftFingerContact[] | null
+  actionKey?: string | number
   compact?: boolean
-  /** 默认折叠按品位置侧视对比小图，让左右手示意同屏显示不需下拉。 */
   collapsibleFretMini?: boolean
 }
 
-const LEFT_FINGERS = [
-  { id: 1, cx: 132, x: 118, w: 28, top: 34, h: 100, joints: [64, 92], name: '食指' },
-  { id: 2, cx: 171, x: 157, w: 28, top: 20, h: 114, joints: [52, 84], name: '中指' },
-  { id: 3, cx: 210, x: 196, w: 28, top: 30, h: 104, joints: [60, 88], name: '无名指' },
-  { id: 4, cx: 248, x: 236, w: 24, top: 48, h: 86, joints: [74, 94], name: '小指' },
-] as const
+// Horizontal fretboard inside LeftHandDiagram (viewBox 380x188)
+const LH_NUT_X = 56
+const LH_BAY_W = 72
+const LH_NECK_TOP = 20
+const LH_STRING_TOP = 28
+const LH_STRING_GAP = 10
+const lhStringY = (stringIdx: number) => LH_STRING_TOP + (5 - stringIdx) * LH_STRING_GAP // 5=1弦 top .. 0=6弦 bottom
+const lhBayPressX = (bayIndex: number) => LH_NUT_X + bayIndex * LH_BAY_W + LH_BAY_W * 0.76
+
+// Real transparent PNG `/assets/hands/left-hand.png` (520x722) rendered at 192x267
+// Exact fingertip normalized coordinates measured directly from the cutout grid:
+const LH_IMG_W = 192
+const LH_IMG_H = Math.round(LH_IMG_W * (722 / 520)) // 267
+const LH_BASE_X = 78
+const LH_BASE_Y = 76
+const LH_PIVOT_X = LH_BASE_X + LH_IMG_W * 0.55
+const LH_PIVOT_Y = LH_BASE_Y + LH_IMG_H * 0.58
+
+const LH_TIPS: Record<number | 'T', { lx: number; ly: number; label: string }> = {
+  T: { lx: LH_IMG_W * 0.095, ly: LH_IMG_H * 0.365, label: 'T' },
+  1: { lx: LH_IMG_W * 0.375, ly: LH_IMG_H * 0.09, label: '1' },
+  2: { lx: LH_IMG_W * 0.60, ly: LH_IMG_H * 0.065, label: '2' },
+  3: { lx: LH_IMG_W * 0.76, ly: LH_IMG_H * 0.155, label: '3' },
+  4: { lx: LH_IMG_W * 0.92, ly: LH_IMG_H * 0.275, label: '4' },
+}
+
+function rotateAround(x: number, y: number, cx: number, cy: number, deg: number): { x: number; y: number } {
+  if (deg === 0) return { x, y }
+  const rad = (deg * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  const dx = x - cx
+  const dy = y - cy
+  return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos }
+}
 
 export function LeftHandDiagram({
   activeFingers,
@@ -175,133 +185,516 @@ export function LeftHandDiagram({
   highlightLeftFinger,
   keepFingers,
   keepLeftFingers,
+  targetStringIdx = null,
+  targetFret = null,
+  baseFret = null,
+  pressedContacts = null,
+  actionKey = 0,
   compact = false,
-  collapsibleFretMini = false,
 }: LeftHandDiagramProps) {
-  const [showFretMini, setShowFretMini] = useState(!collapsibleFretMini)
+  const uid = useId().replace(/:/g, '')
   const active = activeFingers ?? activeLeftFingers ?? null
   const activeSet = active && active.length > 0 ? new Set(active) : null
   const highlight = highlightFinger ?? highlightLeftFinger ?? null
-  const thumbHighlighted = highlight === 'T' || highlight === 0
   const keepList = keepFingers ?? keepLeftFingers ?? null
   const keepSet = keepList && keepList.length > 0 ? new Set(keepList) : null
 
+  // Determine the 4-fret window's starting fret
+  const effectiveBaseFret = (() => {
+    if (baseFret !== null && baseFret >= 1) return baseFret
+    const contactFrets = (pressedContacts ?? []).map((c) => c.fret).filter((f) => f >= 1)
+    if (contactFrets.length > 0) {
+      const minF = Math.min(...contactFrets)
+      return minF <= 4 ? 1 : minF
+    }
+    if (targetFret !== null && targetFret >= 1) {
+      if (typeof highlight === 'number' && highlight >= 1 && highlight <= 4) {
+        return Math.max(1, targetFret - (highlight - 1))
+      }
+      return targetFret <= 4 ? 1 : targetFret
+    }
+    return 1
+  })()
+
+  // Collect all active & kept fret contact points on the neck
+  const fingerContacts = new Map<
+    number,
+    { x: number; y: number; stringIdx: number; fret: number; active: boolean; keep: boolean }
+  >()
+
+  if (pressedContacts && pressedContacts.length > 0) {
+    for (const c of pressedContacts) {
+      if (c.finger < 1 || c.finger > 4 || c.fret < 1) continue
+      const bay = clamp(c.fret - effectiveBaseFret, 0, 3)
+      fingerContacts.set(c.finger, {
+        x: lhBayPressX(bay),
+        y: lhStringY(c.stringIdx),
+        stringIdx: c.stringIdx,
+        fret: c.fret,
+        active: Boolean(c.active) || highlight === c.finger,
+        keep: Boolean(c.keep) || Boolean(keepSet?.has(c.finger)),
+      })
+    }
+  }
+
+  if (keepSet) {
+    const refStr = targetStringIdx ?? 0
+    for (const kf of keepSet) {
+      if (fingerContacts.has(kf)) continue
+      const bay = clamp(kf - 1, 0, 3)
+      fingerContacts.set(kf, {
+        x: lhBayPressX(bay),
+        y: lhStringY(refStr),
+        stringIdx: refStr,
+        fret: effectiveBaseFret + bay,
+        active: highlight === kf,
+        keep: true,
+      })
+    }
+  }
+
+  if (typeof highlight === 'number' && highlight >= 1 && highlight <= 4 && !fingerContacts.has(highlight)) {
+    const sIdx = targetStringIdx ?? 0
+    const fret = targetFret !== null && targetFret >= 1 ? targetFret : effectiveBaseFret + (highlight - 1)
+    const bay = clamp(fret - effectiveBaseFret, 0, 3)
+    fingerContacts.set(highlight, {
+      x: lhBayPressX(bay),
+      y: lhStringY(sIdx),
+      stringIdx: sIdx,
+      fret,
+      active: true,
+      keep: Boolean(keepSet?.has(highlight)),
+    })
+  }
+
+  const isOpenString = targetFret === 0 && fingerContacts.size === 0
+
+  // Smoothly tilt & position the REAL human left hand so the active fingertip lands
+  // pixel-exact on the target string & fret (including pinky on 1弦4品!)
+  let handTx = 0
+  let handTy = isOpenString ? 18 : 8
+  let handRot = 0
+  let primaryFinger: number | null = null
+
+  if (typeof highlight === 'number' && fingerContacts.has(highlight)) {
+    primaryFinger = highlight
+  } else if (fingerContacts.size > 0) {
+    const activeOnes = [...fingerContacts.entries()].filter(([, c]) => c.active)
+    if (activeOnes.length === 1) {
+      primaryFinger = activeOnes[0][0]
+    }
+  }
+
+  if (primaryFinger !== null) {
+    handRot = primaryFinger === 1 ? 5 : primaryFinger === 2 ? 0 : primaryFinger === 3 ? -11 : -22
+    const c = fingerContacts.get(primaryFinger)!
+    const tip = LH_TIPS[primaryFinger]
+    const rt = rotateAround(LH_BASE_X + tip.lx, LH_BASE_Y + tip.ly, LH_PIVOT_X, LH_PIVOT_Y, handRot)
+    handTx = clamp(c.x - rt.x, -72, 98)
+    handTy = clamp(c.y - rt.y, -112, 16)
+  } else if (fingerContacts.size > 0) {
+    // Auto-tilt hand along the natural chord diagonal (e.g. C slopes down-right, Em slopes up-right)
+    const entries = [...fingerContacts.entries()].sort((a, b) => a[0] - b[0])
+    if (entries.length >= 2) {
+      const [fA, cA] = entries[0]
+      const [fB, cB] = entries[entries.length - 1]
+      const tipA = LH_TIPS[fA]
+      const tipB = LH_TIPS[fB]
+      const targetAngle = (Math.atan2(cB.y - cA.y, Math.max(12, cB.x - cA.x)) * 180) / Math.PI
+      const handAngle = (Math.atan2(tipB.ly - tipA.ly, Math.max(12, tipB.lx - tipA.lx)) * 180) / Math.PI
+      handRot = clamp(Math.round((targetAngle - handAngle) * 0.55), -16, 12)
+    }
+    let sumTx = 0
+    let sumTy = 0
+    for (const [fId, c] of entries) {
+      const tip = LH_TIPS[fId]
+      const rt = rotateAround(LH_BASE_X + tip.lx, LH_BASE_Y + tip.ly, LH_PIVOT_X, LH_PIVOT_Y, handRot)
+      sumTx += c.x - rt.x
+      sumTy += c.y - rt.y
+    }
+    handTx = clamp(sumTx / entries.length, -72, 92)
+    handTy = clamp(sumTy / entries.length, -108, 16)
+  }
+
+  // Compute exact world positions of every real fingertip after rotation + translation
+  const tipWorldPos = (fId: number | 'T') => {
+    const tip = LH_TIPS[fId]
+    const rt = rotateAround(LH_BASE_X + tip.lx, LH_BASE_Y + tip.ly, LH_PIVOT_X, LH_PIVOT_Y, handRot)
+    return { x: rt.x + handTx, y: rt.y + handTy }
+  }
+  const hasFocus = fingerContacts.size > 0 || typeof highlight === 'number'
+
+  const statusPill = (() => {
+    if (isOpenString) return '左手松开 · 弹空弦'
+    if (pressedContacts && pressedContacts.length >= 2) {
+      const fs = [...new Set(pressedContacts.map((c) => c.finger))].sort((a, b) => a - b)
+      return `同时按实 ${fs.join('/')}指`
+    }
+    if (typeof highlight === 'number' && highlight >= 1 && highlight <= 4) {
+      const c = fingerContacts.get(highlight)
+      const keepTxt = keepSet && keepSet.size > 0 ? ` · 保留 ${[...keepSet].join('/')}指` : ''
+      return c ? `${highlight}指按 ${6 - c.stringIdx}弦${c.fret}品${keepTxt}` : `${highlight}指按弦${keepTxt}`
+    }
+    return '待命 · 贴品格右端'
+  })()
+
   return (
-    <div className={`min-w-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--sunken)]/45 ${compact ? 'p-2' : 'p-3'}`}>
-      <div className="mb-0.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-        <h3 className="text-xs font-bold text-[var(--text)]">
-          左手按弦 <span className="font-medium text-[var(--muted)]">1-2-3-4 + 拇指</span>
-        </h3>
-        <span className="text-[11px] text-[var(--faint)]">掌心朝自己</span>
+    <div
+      className={`min-w-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--sunken)]/45 ${
+        compact ? 'px-2.5 py-1.5' : 'p-2.5'
+      }`}
+    >
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs font-bold text-[var(--text)]">左手实时按弦</span>
+          <span className="rounded-full bg-[rgb(var(--acc)/0.14)] px-2 py-0.5 text-[10px] font-bold text-[rgb(var(--acc))]">
+            {statusPill}
+          </span>
+        </div>
+        <span className="text-[10px] font-semibold text-[var(--faint)]">← 琴头 · 琴体 →</span>
       </div>
 
       <svg
-        viewBox="0 0 340 202"
-        className={`mx-auto h-auto w-full select-none ${compact ? 'max-w-[252px]' : 'max-w-[330px]'}`}
+        viewBox="0 0 380 188"
+        className="mx-auto h-auto w-full select-none overflow-hidden rounded-lg"
         role="img"
-        aria-label="左手按弦示意图：从左到右依次是拇指T在琴颈背面托撑、食指1、中指2、无名指3、小指4，四指指尖立起按弦"
+        aria-label={`左手实时按弦示意图：琴头在左、琴体在右，当前${statusPill}`}
       >
-        {/* Neck / fretboard band behind the hand */}
-        <rect x={16} y={118} width={308} height={36} rx={9} fill="var(--fret-wood)" opacity={0.95} stroke="var(--border)" />
-        {[82, 138, 194, 250, 306].map((x) => (
-          <line key={x} x1={x} y1={120} x2={x} y2={152} stroke="var(--fret-wire)" strokeWidth={1.8} />
-        ))}
-        {[124, 129, 134, 139, 144, 148].map((y, i) => (
-          <line key={y} x1={20} y1={y} x2={320} y2={y} stroke="var(--string-metal)" strokeWidth={0.75 + i * 0.12} opacity={0.5} />
-        ))}
-        <text x={320} y={111} textAnchor="end" fontSize={9.5} fontWeight={600} fill="var(--faint)">琴颈 · 品丝</text>
+        <defs>
+          <filter id={`lh-drop-${uid}`} x="-12%" y="-12%" width="124%" height="128%">
+            <feDropShadow dx="0" dy="3" stdDeviation="3" floodColor="#000000" floodOpacity="0.34" />
+          </filter>
+          <linearGradient id={`lh-fade-${uid}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--bg)" stopOpacity="0" />
+            <stop offset="78%" stopColor="var(--bg)" stopOpacity="0" />
+            <stop offset="100%" stopColor="var(--bg)" stopOpacity="0.88" />
+          </linearGradient>
+        </defs>
 
-        {/* Thumb (T) — leftmost, angled, pad against the neck back */}
-        <g opacity={thumbHighlighted ? 1 : 0.92}>
-          <g transform="rotate(-28 84 148)">
-            <rect x={68} y={98} width={30} height={58} rx={15} fill={SKIN_FILL} stroke={thumbHighlighted ? LEFT_THUMB_COLOR : SKIN_STROKE} strokeWidth={thumbHighlighted ? 2.4 : 1.5} />
-            <path d="M72 128 Q83 132 94 128" fill="none" stroke="var(--border)" strokeWidth={1.2} />
-          </g>
-        </g>
-
-        {/* Four fretting fingers (capsules) behind the palm */}
-        {LEFT_FINGERS.map((f) => {
-          const color = LEFT_FINGER_COLORS[f.id]
-          const isKeep = keepSet !== null && keepSet.has(f.id)
-          const dimmed = !isKeep && activeSet !== null && !activeSet.has(f.id)
-          const isHighlight = highlight === f.id
-          return (
-            <g key={f.id} opacity={dimmed ? 0.42 : 1} style={{ transition: 'opacity 0.2s ease' }}>
-              <rect
-                x={f.x}
-                y={f.top}
-                width={f.w}
-                height={f.h}
-                rx={f.w / 2}
-                fill={SKIN_FILL}
-                stroke={isHighlight ? color : isKeep ? '#f59e0b' : SKIN_STROKE}
-                strokeWidth={isHighlight ? 2.4 : isKeep ? 2 : 1.5}
-              />
-            </g>
-          )
-        })}
-
-        {/* Tapered palm + wrist */}
-        <path
-          d="M114 114 C114 102 262 102 262 118 L258 158 C256 174 242 182 224 182 L148 182 C126 182 110 170 108 152 Z"
-          fill={SKIN_FILL}
-          stroke={SKIN_STROKE}
-          strokeWidth={1.6}
-          strokeLinejoin="round"
-        />
-        <rect x={128} y={168} width={118} height={11} rx={5.5} style={{ fill: 'rgb(var(--acc) / 0.16)' }} stroke="var(--border)" />
-
-        {/* Finger joint creases */}
-        {LEFT_FINGERS.map((f) => (
-          <g key={`joint-${f.id}`}>
-            {f.joints.map((y) => (
-              <path key={y} d={`M ${f.x + 4} ${y} Q ${f.cx} ${y + 3.5} ${f.x + f.w - 4} ${y}`} fill="none" stroke="var(--border)" strokeWidth={1.2} opacity={0.85} />
-            ))}
-          </g>
-        ))}
-
-        {/* Fingertip badges + names */}
-        <g opacity={thumbHighlighted ? 1 : 0.92}>
-          <FingertipBadge cx={62} cy={110} label="T" color={LEFT_THUMB_COLOR} highlighted={thumbHighlighted} />
-          <text x={62} y={195} textAnchor="middle" fontSize={10.5} fontWeight={700} fill="var(--muted)">拇指·托背</text>
-        </g>
-        {LEFT_FINGERS.map((f) => {
-          const color = LEFT_FINGER_COLORS[f.id]
-          const isKeep = keepSet !== null && keepSet.has(f.id)
-          const dimmed = !isKeep && activeSet !== null && !activeSet.has(f.id)
-          return (
-            <g key={`badge-${f.id}`} opacity={dimmed ? 0.45 : 1} style={{ transition: 'opacity 0.2s ease' }}>
-              <FingertipBadge cx={f.cx} cy={f.top + 11} label={String(f.id)} color={color} highlighted={highlight === f.id} keep={isKeep} />
-              <text x={f.cx} y={195} textAnchor="middle" fontSize={10.5} fontWeight={700} fill={dimmed ? 'var(--faint)' : 'var(--text)'}>{f.name}</text>
-            </g>
-          )
-        })}
-      </svg>
-
-      {keepSet !== null && (
-        <p className="mt-1 text-center text-[10px] leading-tight text-[var(--muted)]">
-          <span className="font-semibold text-[var(--text)]">跳动圈 = 当前落指</span>
-          <span className="mx-1 text-[var(--faint)]">·</span>
-          <span className="font-semibold text-amber-600 dark:text-amber-300">琥珀圈「留」= 保留指按住不抬</span>
-        </p>
-      )}
-
-      {collapsibleFretMini ? (
-        <div className="mt-1.5">
-          <button
-            type="button"
-            onClick={() => setShowFretMini((v) => !v)}
-            aria-expanded={showFretMini}
-            className="flex w-full items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--panel)]/65 px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--text)]"
+        {/* Top orientation & fret numbers */}
+        <text x={8} y={13} fontSize={9.5} fontWeight={700} fill="var(--muted)">← 琴头</text>
+        <text x={372} y={13} textAnchor="end" fontSize={9.5} fontWeight={700} fill="var(--muted)">琴体 →</text>
+        {[0, 1, 2, 3].map((bay) => (
+          <text
+            key={bay}
+            x={LH_NUT_X + (bay + 0.5) * LH_BAY_W}
+            y={14}
+            textAnchor="middle"
+            fontSize={10}
+            fontWeight={700}
+            fill="var(--faint)"
           >
-            <span>按品位置正误对比（贴品丝右侧 ✓ vs 偏左打品 ×）</span>
-            {showFretMini ? <ChevronUp className="size-3.5 shrink-0" aria-hidden /> : <ChevronDown className="size-3.5 shrink-0" aria-hidden />}
-          </button>
-          {showFretMini && <FretPositionMini />}
-        </div>
-      ) : (
-        <FretPositionMini />
-      )}
+            {effectiveBaseFret + bay}品
+          </text>
+        ))}
+
+        {/* Sleek Guitar Fretboard Neck (1弦 top -> 6弦 bottom) */}
+        <rect
+          x={LH_NUT_X}
+          y={LH_NECK_TOP}
+          width={LH_BAY_W * 4 + 14}
+          height={68}
+          rx={6}
+          fill="var(--fret-wood)"
+          stroke="var(--border2)"
+          strokeWidth={1.2}
+        />
+
+        {/* Position inlay markers */}
+        {[0, 1, 2, 3].map((bay) => {
+          const fretNo = effectiveBaseFret + bay
+          if (![3, 5, 7, 9, 12].includes(fretNo)) return null
+          const ix = LH_NUT_X + (bay + 0.5) * LH_BAY_W
+          return fretNo === 12 ? (
+            <g key={`inlay-${bay}`} opacity={0.35}>
+              <circle cx={ix} cy={43} r={3.5} fill="var(--gauge-tick)" />
+              <circle cx={ix} cy={63} r={3.5} fill="var(--gauge-tick)" />
+            </g>
+          ) : (
+            <circle key={`inlay-${bay}`} cx={ix} cy={53} r={3.8} fill="var(--gauge-tick)" opacity={0.35} />
+          )
+        })}
+
+        {/* Nut on left + 4 fret wires */}
+        <line
+          x1={LH_NUT_X}
+          y1={LH_NECK_TOP - 2}
+          x2={LH_NUT_X}
+          y2={LH_NECK_TOP + 70}
+          stroke={effectiveBaseFret === 1 ? 'var(--nut-fill)' : 'var(--fret-wire)'}
+          strokeWidth={effectiveBaseFret === 1 ? 5.5 : 2}
+          strokeLinecap="round"
+        />
+        {[1, 2, 3, 4].map((i) => (
+          <line
+            key={`fw-${i}`}
+            x1={LH_NUT_X + i * LH_BAY_W}
+            y1={LH_NECK_TOP + 1}
+            x2={LH_NUT_X + i * LH_BAY_W}
+            y2={LH_NECK_TOP + 67}
+            stroke="var(--fret-wire)"
+            strokeWidth={1.8}
+          />
+        ))}
+
+        {/* 6 Horizontal Strings (top = 1弦 e thinnest .. bottom = 6弦 E thickest) */}
+        {[5, 4, 3, 2, 1, 0].map((sIdx) => {
+          const y = lhStringY(sIdx)
+          const displayRow = 5 - sIdx
+          const isTargetStr = targetStringIdx === sIdx
+          const activeColor =
+            typeof highlight === 'number' && LEFT_FINGER_COLORS[highlight]
+              ? LEFT_FINGER_COLORS[highlight]
+              : 'var(--acc-hex)'
+          return (
+            <g key={`lh-s-${sIdx}`}>
+              <text
+                x={26}
+                y={y + 3.2}
+                textAnchor="middle"
+                fontSize={9.5}
+                fontWeight={isTargetStr ? 800 : 600}
+                fill={isTargetStr ? activeColor : 'var(--faint)'}
+              >
+                {displayRow + 1}弦
+              </text>
+              <g
+                key={isTargetStr ? `lvib-${sIdx}-${actionKey}` : `lidle-${sIdx}`}
+                className={isTargetStr ? 'gx-string-vibrate' : undefined}
+              >
+                <line
+                  x1={44}
+                  y1={y}
+                  x2={364}
+                  y2={y}
+                  stroke={isTargetStr ? activeColor : 'var(--string-metal)'}
+                  strokeWidth={isTargetStr ? Math.max(2.1, 1.0 + displayRow * 0.28) : 0.95 + displayRow * 0.26}
+                  opacity={isTargetStr ? 1 : 0.75}
+                />
+              </g>
+            </g>
+          )
+        })}
+
+        {/* Open-string indicator left of nut */}
+        {isOpenString && targetStringIdx !== null && (
+          <g key={`lopen-${targetStringIdx}-${actionKey}`}>
+            <circle
+              cx={44}
+              cy={lhStringY(targetStringIdx)}
+              r={8}
+              fill="none"
+              stroke="var(--acc-hex)"
+              strokeWidth={2}
+              className="gx-contact-ripple"
+            />
+            <circle
+              cx={44}
+              cy={lhStringY(targetStringIdx)}
+              r={5.5}
+              fill="var(--acc-hex)"
+              stroke="#ffffff"
+              strokeWidth={1.3}
+            />
+          </g>
+        )}
+
+        {/* Subtle glowing target rings on the fretboard under the hand */}
+        {[...fingerContacts.entries()].map(([fId, c]) => {
+          const color = c.keep && !c.active ? '#f59e0b' : LEFT_FINGER_COLORS[fId]
+          return (
+            <g key={`lh-glow-${fId}`}>
+              <circle cx={c.x} cy={c.y} r={10} fill={color} opacity={0.22} />
+              <circle cx={c.x} cy={c.y} r={7.5} fill="none" stroke={color} strokeWidth={1.6} opacity={0.85} />
+            </g>
+          )
+        })}
+
+        {/* Real studio-illustrated transparent LEFT HAND — smoothly tracks, tilts & presses onto the target string/fret! */}
+        <g
+          style={{
+            transform: `translate(${handTx.toFixed(1)}px, ${handTy.toFixed(1)}px)`,
+            transition: 'transform 170ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
+          <g
+            key={fingerContacts.size > 0 ? `lpress-${actionKey}` : 'lrest'}
+            className={fingerContacts.size > 0 ? 'gx-finger-tap' : undefined}
+            filter={`url(#lh-drop-${uid})`}
+          >
+            <g
+              style={{
+                transformBox: 'view-box',
+                transformOrigin: `${LH_PIVOT_X.toFixed(1)}px ${LH_PIVOT_Y.toFixed(1)}px`,
+                transform: `rotate(${handRot}deg)`,
+                transition: 'transform 170ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+            >
+              <image
+                href="/assets/hands/left-hand.png"
+                x={LH_BASE_X}
+                y={LH_BASE_Y}
+                width={LH_IMG_W}
+                height={LH_IMG_H}
+                preserveAspectRatio="xMidYMid meet"
+                opacity={isOpenString ? 0.72 : 0.97}
+              />
+
+              {/* Fingertip badges locked rigidly to the real fingertips (text counter-rotated upright) */}
+              {([1, 2, 3, 4] as const).map((fId) => {
+                const tip = LH_TIPS[fId]
+                const lx = LH_BASE_X + tip.lx
+                const ly = LH_BASE_Y + tip.ly
+                const wp = tipWorldPos(fId)
+                const contact = fingerContacts.get(fId)
+                const isAct = Boolean(contact?.active)
+                const isKp = Boolean(contact?.keep && !isAct)
+                const isPressed = Boolean(contact)
+                const dimmed = !isPressed && (hasFocus || (activeSet !== null && !activeSet.has(fId)))
+                const color = isKp ? '#f59e0b' : LEFT_FINGER_COLORS[fId]
+                const distToTarget = contact ? Math.hypot(contact.x - wp.x, contact.y - wp.y) : 0
+                const splitBadge = Boolean(contact && distToTarget > 12)
+
+                if (splitBadge) {
+                  return (
+                    <circle
+                      key={`lh-tip-${fId}`}
+                      cx={lx}
+                      cy={ly}
+                      r={5.5}
+                      fill={color}
+                      fillOpacity={0.22}
+                      stroke={color}
+                      strokeWidth={1.5}
+                    />
+                  )
+                }
+
+                return (
+                  <g key={`lh-tip-${fId}`} opacity={dimmed ? 0.62 : 1}>
+                    {isAct && (
+                      <circle
+                        key={`lrip-${fId}-${actionKey}`}
+                        cx={lx}
+                        cy={ly}
+                        r={10}
+                        fill="none"
+                        stroke={color}
+                        strokeWidth={2.4}
+                        className="gx-contact-ripple"
+                      />
+                    )}
+                    <circle
+                      cx={lx}
+                      cy={ly}
+                      r={isPressed ? (isAct ? 9.2 : 8.2) : 6.2}
+                      fill={isPressed || !hasFocus ? color : 'rgba(28, 32, 42, 0.72)'}
+                      stroke={isPressed ? '#ffffff' : color}
+                      strokeWidth={isPressed ? 1.9 : 1.2}
+                    />
+                    <text
+                      x={lx}
+                      y={ly + (isPressed ? 3.2 : 2.7)}
+                      textAnchor="middle"
+                      fontSize={isPressed ? 9.8 : 7.8}
+                      fontWeight={800}
+                      fill="#ffffff"
+                      transform={handRot !== 0 ? `rotate(${-handRot} ${lx} ${ly})` : undefined}
+                    >
+                      {fId}
+                    </text>
+                    {isKp && (
+                      <g transform={handRot !== 0 ? `rotate(${-handRot} ${lx} ${ly})` : undefined}>
+                        <circle cx={lx + 8.5} cy={ly - 8.5} r={5.5} fill="#f59e0b" stroke="#ffffff" strokeWidth={1} />
+                        <text x={lx + 8.5} y={ly - 6} textAnchor="middle" fontSize={7} fontWeight={800} fill="#ffffff">留</text>
+                      </g>
+                    )}
+                  </g>
+                )
+              })}
+
+              {/* Subtle Thumb T badge locked to the real thumb pad */}
+              {(() => {
+                const tx = LH_BASE_X + LH_TIPS.T.lx
+                const ty = LH_BASE_Y + LH_TIPS.T.ly
+                return (
+                  <g opacity={0.72}>
+                    <circle cx={tx} cy={ty} r={5.8} fill="rgba(28, 32, 42, 0.72)" stroke={LEFT_THUMB_COLOR} strokeWidth={1.2} />
+                    <text
+                      x={tx}
+                      y={ty + 2.5}
+                      textAnchor="middle"
+                      fontSize={7.5}
+                      fontWeight={800}
+                      fill="#e2e8f0"
+                      transform={handRot !== 0 ? `rotate(${-handRot} ${tx} ${ty})` : undefined}
+                    >
+                      T
+                    </text>
+                  </g>
+                )
+              })()}
+            </g>
+          </g>
+        </g>
+
+        {/* Exact fretboard contact badges when a chord finger sits slightly apart from neutral hand spacing */}
+        {[...fingerContacts.entries()].map(([fId, contact]) => {
+          const wp = tipWorldPos(fId)
+          const distToTarget = Math.hypot(contact.x - wp.x, contact.y - wp.y)
+          if (distToTarget <= 12) return null
+          const isAct = Boolean(contact.active)
+          const isKp = Boolean(contact.keep && !isAct)
+          const color = isKp ? '#f59e0b' : LEFT_FINGER_COLORS[fId]
+          return (
+            <g key={`lh-chord-dot-${fId}`}>
+              <line
+                x1={wp.x}
+                y1={wp.y}
+                x2={contact.x}
+                y2={contact.y}
+                stroke={color}
+                strokeWidth={1.5}
+                strokeDasharray="2.5 2.5"
+                opacity={0.75}
+              />
+              {isAct && (
+                <circle
+                  key={`lcrip-${fId}-${actionKey}`}
+                  cx={contact.x}
+                  cy={contact.y}
+                  r={10}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={2.4}
+                  className="gx-contact-ripple"
+                />
+              )}
+              <circle
+                cx={contact.x}
+                cy={contact.y}
+                r={isAct ? 9.2 : 8.2}
+                fill={color}
+                stroke="#ffffff"
+                strokeWidth={1.8}
+              />
+              <text
+                x={contact.x}
+                y={contact.y + 3.2}
+                textAnchor="middle"
+                fontSize={9.5}
+                fontWeight={800}
+                fill="#ffffff"
+              >
+                {fId}
+              </text>
+            </g>
+          )
+        })}
+
+        {/* Soft bottom vignette so the entering wrist blends naturally into the card edge */}
+        <rect x={0} y={148} width={380} height={40} fill={`url(#lh-fade-${uid})`} pointerEvents="none" />
+      </svg>
     </div>
   )
 }
@@ -312,30 +705,38 @@ export interface RightHandDiagramProps {
   activeRightFingers?: string[] | null
   highlightFinger?: string | null
   highlightRightFinger?: string | null
+  /** 0 = 6弦 E (top) .. 5 = 1弦 e (bottom) */
+  targetStringIdx?: number | null
+  strokeDir?: 'down' | 'up' | null
+  actionKey?: string | number
   compact?: boolean
 }
 
-const RIGHT_FINGERS = [
-  { id: 'i', cx: 132, x: 119, w: 26, top: 48, h: 78, name: '食指', target: '3弦' },
-  { id: 'm', cx: 176, x: 163, w: 26, top: 40, h: 86, name: '中指', target: '2弦' },
-  { id: 'a', cx: 220, x: 207, w: 26, top: 48, h: 78, name: '无名指', target: '1弦' },
+const RH_STRING_TOP = 64
+const RH_STRING_GAP = 16
+const rhStringY = (stringIdx: number) => RH_STRING_TOP + stringIdx * RH_STRING_GAP
+
+const RH_STRING_ROWS = [
+  { stringIdx: 0, label: '6E', width: 2.8 },
+  { stringIdx: 1, label: '5A', width: 2.4 },
+  { stringIdx: 2, label: '4D', width: 2.1 },
+  { stringIdx: 3, label: '3G', width: 1.75 },
+  { stringIdx: 4, label: '2B', width: 1.4 },
+  { stringIdx: 5, label: '1e', width: 1.1 },
 ] as const
 
-const STRING_ROWS = [
-  { stringNo: 6, label: '6弦 E', y: 146, width: 3.1 },
-  { stringNo: 5, label: '5弦 A', y: 158, width: 2.7 },
-  { stringNo: 4, label: '4弦 D', y: 170, width: 2.3 },
-  { stringNo: 3, label: '3弦 G', y: 182, width: 1.9 },
-  { stringNo: 2, label: '2弦 B', y: 194, width: 1.5 },
-  { stringNo: 1, label: '1弦 e', y: 206, width: 1.2 },
-] as const
+// Real transparent PNG `/assets/hands/right-hand.png` (520x566) rendered at 198x216
+// Anchored to the top-right edge so the wrist NEVER detaches or shows a cut edge!
+const RH_IMG_W = 198
+const RH_IMG_H = Math.round(RH_IMG_W * (566 / 520)) // 216
+const RH_BASE_X = 188
+const RH_BASE_Y = -52
 
-function targetStringsFor(finger: string): number[] {
-  if (finger === 'p') return [6, 5, 4]
-  if (finger === 'i') return [3]
-  if (finger === 'm') return [2]
-  if (finger === 'a') return [1]
-  return []
+const RH_TIPS: Record<'p' | 'i' | 'm' | 'a', { lx: number; ly: number }> = {
+  p: { lx: RH_IMG_W * 0.065, ly: RH_IMG_H * 0.515 },
+  i: { lx: RH_IMG_W * 0.205, ly: RH_IMG_H * 0.855 },
+  m: { lx: RH_IMG_W * 0.325, ly: RH_IMG_H * 0.945 },
+  a: { lx: RH_IMG_W * 0.465, ly: RH_IMG_H * 0.935 },
 }
 
 export function RightHandDiagram({
@@ -344,220 +745,348 @@ export function RightHandDiagram({
   activeRightFingers,
   highlightFinger,
   highlightRightFinger,
+  targetStringIdx = null,
+  strokeDir = null,
+  actionKey = 0,
   compact = false,
 }: RightHandDiagramProps) {
+  const uid = useId().replace(/:/g, '')
   const active = activeFingers ?? activeRightFingers ?? null
   const activeSet = active && active.length > 0 ? new Set(active) : null
   const highlight = highlightFinger ?? highlightRightFinger ?? null
 
   const isDimmed = (id: string) => {
     if (activeSet === null) return false
-    if (mode === 'pick' && id === 'p') return false // thumb grips the pick with i
+    if (mode === 'pick' && (id === 'p' || id === 'i')) return false
     return !activeSet.has(id)
   }
-  const highlightedStrings = highlight ? new Set(targetStringsFor(highlight)) : new Set<number>()
-  const arcOpacity = mode === 'fingerstyle' ? 0.85 : mode === 'pick' ? 0.2 : 0.16
+
+  const activeStrSet = new Set<number>()
+  if (mode === 'strum') {
+    if (strokeDir === 'up') {
+      activeStrSet.add(3)
+      activeStrSet.add(4)
+      activeStrSet.add(5)
+    } else {
+      for (let s = 0; s < 6; s++) activeStrSet.add(s)
+    }
+  } else if (targetStringIdx !== null && targetStringIdx >= 0 && targetStringIdx <= 5) {
+    activeStrSet.add(targetStringIdx)
+  } else if (highlight === 'p') {
+    activeStrSet.add(0)
+    activeStrSet.add(1)
+    activeStrSet.add(2)
+  } else if (highlight === 'i') {
+    activeStrSet.add(3)
+  } else if (highlight === 'm') {
+    activeStrSet.add(4)
+  } else if (highlight === 'a') {
+    activeStrSet.add(5)
+  }
+
+  const activeColor =
+    mode === 'strum'
+      ? 'var(--acc-hex)'
+      : highlight && RIGHT_FINGER_COLORS[highlight]
+        ? RIGHT_FINGER_COLORS[highlight]
+        : 'var(--acc-hex)'
+
+  const pickStr = targetStringIdx !== null ? targetStringIdx : 0
+  const pickDir = strokeDir ?? (highlight === 'm' ? 'up' : 'down')
+
+  // Compute live shift (handTx, handTy) so the active real fingertip (or pick)
+  // lands DIRECTLY ON the target vibrating string while the wrist stays anchored off top-right!
+  let handTy = 0
+  if (mode === 'pick' && targetStringIdx !== null) {
+    const pickLocalY = (RH_TIPS.p.ly + RH_TIPS.i.ly) * 0.5
+    handTy = clamp(rhStringY(targetStringIdx) - (RH_BASE_Y + pickLocalY), -46, 42)
+  } else if (mode !== 'strum' && highlight && highlight in RH_TIPS) {
+    const tip = RH_TIPS[highlight as 'p' | 'i' | 'm' | 'a']
+    const defaultStr = highlight === 'p' ? 0 : highlight === 'i' ? 3 : highlight === 'm' ? 4 : 5
+    const sIdx = targetStringIdx !== null ? targetStringIdx : defaultStr
+    handTy = clamp(rhStringY(sIdx) - (RH_BASE_Y + tip.ly), -46, 42)
+  }
+  const handTx = Math.max(0, handTy * 0.42)
+  const hasRightFocus = mode !== 'strum' && Boolean(highlight && highlight in RH_TIPS)
+
+  const strokeAnimClass =
+    mode === 'strum'
+      ? strokeDir === 'up'
+        ? 'gx-strum-up'
+        : 'gx-strum-down'
+      : mode === 'pick'
+        ? pickDir === 'up'
+          ? 'gx-pluck-up'
+          : 'gx-pluck-down'
+        : highlight === 'p'
+          ? 'gx-pluck-down'
+          : highlight === 'i' || highlight === 'm' || highlight === 'a'
+            ? 'gx-pluck-up'
+            : undefined
+
+  const statusPill = (() => {
+    if (mode === 'strum') return strokeDir === 'up' ? '↑ 上扫高音弦' : '↓ 下扫全弦'
+    if (mode === 'pick') {
+      const sLabel = targetStringIdx !== null ? `${6 - targetStringIdx}弦` : '单弦'
+      return `${pickDir === 'up' ? '↑上拨' : '↓下拨'} / ${highlight === 'm' ? 'm指' : 'i指'} ${sLabel}`
+    }
+    if (highlight && RIGHT_FINGER_COLORS[highlight]) {
+      const sLabel = targetStringIdx !== null ? `拨 ${6 - targetStringIdx}弦` : '拨弦'
+      return `${highlight}指 ${sLabel}`
+    }
+    return 'p管6/5/4 · i/m/a管3/2/1'
+  })()
+
+  const pickX = RH_BASE_X + (RH_TIPS.p.lx + RH_TIPS.i.lx) * 0.52
+  const pickY = RH_BASE_Y + (RH_TIPS.p.ly + RH_TIPS.i.ly) * 0.5
 
   return (
-    <div className={`min-w-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--sunken)]/45 ${compact ? 'p-2' : 'p-3'}`}>
-      <div className="mb-0.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-        <h3 className="text-xs font-bold text-[var(--text)]">
-          右手拨弦 <span className="font-medium text-[var(--muted)]">p-i-m-a</span>
-        </h3>
-        <span className="text-[11px] text-[var(--faint)]">俯视（上方=6弦最粗）</span>
+    <div
+      className={`min-w-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--sunken)]/45 ${
+        compact ? 'px-2.5 py-1.5' : 'p-2.5'
+      }`}
+    >
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs font-bold text-[var(--text)]">右手实时拨弦</span>
+          <span className="rounded-full bg-[rgb(var(--acc)/0.14)] px-2 py-0.5 text-[10px] font-bold text-[rgb(var(--acc))]">
+            {statusPill}
+          </span>
+        </div>
+        <span className="text-[10px] font-semibold text-[var(--faint)]">← 琴头 · 琴桥 →</span>
       </div>
 
       <svg
-        viewBox="0 0 340 218"
-        className={`mx-auto h-auto w-full select-none ${compact ? 'max-w-[252px]' : 'max-w-[330px]'}`}
+        viewBox="0 0 380 188"
+        className="mx-auto h-auto w-full select-none overflow-hidden rounded-lg"
         role="img"
-        aria-label="右手拨弦示意图：俯视实弹视角，上方是6弦最粗，拇指p管低音弦，食指i管3弦，中指m管2弦，无名指a管1弦，小指放松不支面板"
+        aria-label={`右手实时拨弦示意图：琴头在左、琴桥在右，上方6弦最粗、下方1弦最细，当前${statusPill}`}
       >
-        {/* Forearm cuff */}
-        <rect x={128} y={6} width={96} height={18} rx={9} style={{ fill: 'rgb(var(--acc) / 0.14)' }} stroke="var(--border)" />
+        <defs>
+          <radialGradient id={`rh-hole-${uid}`} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#09090b" stopOpacity="0.52" />
+            <stop offset="82%" stopColor="#18181b" stopOpacity="0.34" />
+            <stop offset="100%" stopColor="#18181b" stopOpacity="0" />
+          </radialGradient>
+          <filter id={`rh-drop-${uid}`} x="-12%" y="-12%" width="124%" height="128%">
+            <feDropShadow dx="0" dy="3" stdDeviation="3" floodColor="#000000" floodOpacity="0.36" />
+          </filter>
+        </defs>
 
-        {/* Thumb (p) — leftmost, angled down toward the low strings */}
-        <g opacity={isDimmed('p') ? 0.42 : 1} style={{ transition: 'opacity 0.2s ease' }}>
-          <g transform="rotate(28 96 66)">
-            <rect x={81} y={54} width={30} height={64} rx={15} fill={SKIN_FILL} stroke={highlight === 'p' ? RIGHT_FINGER_COLORS.p : SKIN_STROKE} strokeWidth={highlight === 'p' ? 2.4 : 1.5} />
-            <path d="M85 90 Q96 93 107 90" fill="none" stroke="var(--border)" strokeWidth={1.2} />
-          </g>
-        </g>
+        {/* Guitar body + acoustic soundhole rosette */}
+        <rect x={14} y={52} width={352} height={106} rx={12} fill="var(--fret-wood)" opacity={0.48} stroke="var(--border)" />
+        <circle cx={180} cy={105} r={48} fill={`url(#rh-hole-${uid})`} />
+        <circle cx={180} cy={105} r={46} fill="none" stroke="var(--border2)" strokeWidth={1.6} opacity={0.55} />
+        <circle cx={180} cy={105} r={41} fill="none" stroke="var(--border)" strokeWidth={0.9} strokeDasharray="3 3" opacity={0.45} />
 
-        {/* i / m / a fingers pointing down */}
-        {RIGHT_FINGERS.map((f) => {
-          const color = RIGHT_FINGER_COLORS[f.id]
-          const isHighlight = highlight === f.id
+        {/* Orientation strip */}
+        <text x={16} y={45} fontSize={9.5} fontWeight={700} fill="var(--muted)">← 琴头</text>
+        <text x={364} y={45} textAnchor="end" fontSize={9.5} fontWeight={700} fill="var(--muted)">琴桥 →</text>
+
+        {/* 6 Horizontal Vibrating Strings (top = 6E thickest .. bottom = 1e thinnest) */}
+        {RH_STRING_ROWS.map((row) => {
+          const y = rhStringY(row.stringIdx)
+          const isStrActive = activeStrSet.has(row.stringIdx)
           return (
-            <g key={f.id} opacity={isDimmed(f.id) ? 0.42 : 1} style={{ transition: 'opacity 0.2s ease' }}>
-              <rect x={f.x} y={f.top} width={f.w} height={f.h} rx={f.w / 2} fill={SKIN_FILL} stroke={isHighlight ? color : SKIN_STROKE} strokeWidth={isHighlight ? 2.4 : 1.5} />
+            <g key={`rh-s-${row.stringIdx}`}>
+              <g
+                key={isStrActive ? `rvib-${row.stringIdx}-${actionKey}` : `ridle-${row.stringIdx}`}
+                className={isStrActive ? 'gx-string-vibrate' : undefined}
+              >
+                <line
+                  x1={22}
+                  y1={y}
+                  x2={328}
+                  y2={y}
+                  stroke={isStrActive ? activeColor : 'var(--string-metal)'}
+                  strokeWidth={isStrActive ? row.width + 1.1 : row.width}
+                  strokeLinecap="round"
+                  opacity={isStrActive ? 1 : 0.72}
+                />
+              </g>
+              <text
+                x={336}
+                y={y + 3.5}
+                fontSize={9.5}
+                fontWeight={isStrActive ? 800 : 600}
+                fill={isStrActive ? activeColor : 'var(--faint)'}
+              >
+                {row.label}
+              </text>
             </g>
           )
         })}
 
-        {/* Pinky — relaxed, soft dashed outline */}
-        <g opacity={0.75}>
-          <rect x={246} y={60} width={22} height={60} rx={11} fill={SKIN_FILL} stroke="var(--faint)" strokeWidth={1.4} strokeDasharray="4 3" />
-        </g>
-
-        {/* Tapered back of hand */}
-        <path
-          d="M112 22 C112 14 240 14 240 24 L258 64 C258 80 242 86 226 86 L124 86 C106 86 98 78 100 62 Z"
-          fill={SKIN_FILL}
-          stroke={SKIN_STROKE}
-          strokeWidth={1.6}
-          strokeLinejoin="round"
-        />
-
-        {/* Visible joint creases below the palm edge */}
-        {RIGHT_FINGERS.map((f) => (
-          <path key={`rjoint-${f.id}`} d={`M ${f.x + 4} 102 Q ${f.cx} 105 ${f.x + f.w - 4} 102`} fill="none" stroke="var(--border)" strokeWidth={1.2} opacity={0.85} />
-        ))}
-
-        {/* Fingertip badges */}
-        <g opacity={isDimmed('p') ? 0.45 : 1} style={{ transition: 'opacity 0.2s ease' }}>
-          <FingertipBadge cx={72} cy={108} label="p" color={RIGHT_FINGER_COLORS.p} highlighted={highlight === 'p'} />
-        </g>
-        {RIGHT_FINGERS.map((f) => (
-          <g key={`rbadge-${f.id}`} opacity={isDimmed(f.id) ? 0.45 : 1} style={{ transition: 'opacity 0.2s ease' }}>
-            <FingertipBadge cx={f.cx} cy={118} label={f.id} color={RIGHT_FINGER_COLORS[f.id]} highlighted={highlight === f.id} />
-          </g>
-        ))}
-        <g opacity={0.8}>
-          <FingertipBadge cx={257} cy={114} label="…" color="var(--faint)" dashed />
-        </g>
-
-        {/* Six horizontal strings: top = 6th (thickest), bottom = 1st (thinnest) */}
-        {STRING_ROWS.map((row) => {
-          const isTarget = highlightedStrings.has(row.stringNo)
-          const strokeColor = isTarget && highlight ? (RIGHT_FINGER_COLORS[highlight] ?? 'var(--string-metal)') : 'var(--string-metal)'
-          return (
-            <g key={row.stringNo}>
-              <line x1={44} y1={row.y} x2={276} y2={row.y} stroke={strokeColor} strokeWidth={isTarget ? row.width + 0.8 : row.width} strokeLinecap="round" opacity={isTarget ? 1 : 0.8} />
-              <text x={284} y={row.y + 4} fontSize={10.5} fontWeight={isTarget ? 800 : 600} fill={isTarget && highlight ? (RIGHT_FINGER_COLORS[highlight] ?? 'var(--muted)') : 'var(--muted)'}>{row.label}</text>
-            </g>
-          )
-        })}
-
-        {/* Fingerstyle guide arcs: fingertip -> its string(s) */}
-        {mode === 'fingerstyle' && (
-          <g fill="none" strokeLinecap="round" opacity={arcOpacity}>
-            <path d="M72 120 C75 144 96 158 124 158" stroke={RIGHT_FINGER_COLORS.p} strokeWidth={2} strokeDasharray="4 3" />
-            <path d="M132 130 C134 152 142 168 148 178" stroke={RIGHT_FINGER_COLORS.i} strokeWidth={2} strokeDasharray="4 3" />
-            <path d="M176 130 C180 158 190 178 196 190" stroke={RIGHT_FINGER_COLORS.m} strokeWidth={2} strokeDasharray="4 3" />
-            <path d="M220 130 C224 162 230 186 234 202" stroke={RIGHT_FINGER_COLORS.a} strokeWidth={2} strokeDasharray="4 3" />
-            <polygon points="116,153 130,156 121,166" fill={RIGHT_FINGER_COLORS.p} stroke="none" />
-            <polygon points="141,173 154,176 144,186" fill={RIGHT_FINGER_COLORS.i} stroke="none" />
-            <polygon points="189,185 202,188 192,198" fill={RIGHT_FINGER_COLORS.m} stroke="none" />
-            <polygon points="227,197 241,199 233,210" fill={RIGHT_FINGER_COLORS.a} stroke="none" />
-          </g>
-        )}
-        {mode === 'pick' && (
-          <g fill="none" strokeLinecap="round" opacity={arcOpacity}>
-            <path d="M132 130 C134 152 142 168 148 178" stroke={RIGHT_FINGER_COLORS.i} strokeWidth={2} strokeDasharray="4 3" />
-            <path d="M176 130 C180 158 190 178 196 190" stroke={RIGHT_FINGER_COLORS.m} strokeWidth={2} strokeDasharray="4 3" />
-          </g>
-        )}
-
-        {/* Strum sweep arrows */}
+        {/* Strum sweep directional arc */}
         {mode === 'strum' && (
-          <g fill="none" strokeLinecap="round">
-            <path d="M52 150 C114 146 194 176 248 205" stroke="var(--acc-hex)" strokeWidth={4.2} opacity={0.95} />
-            <polygon points="232,192 256,205 233,213" fill="var(--acc-hex)" stroke="none" />
-            <path d="M250 196 C182 170 104 160 60 162" stroke="var(--acc-hex)" strokeWidth={2.8} opacity={0.55} />
-            <polygon points="76,154 52,162 76,170" fill="var(--acc-hex)" stroke="none" opacity={0.55} />
+          <g
+            key={`strum-arc-${strokeDir ?? 'down'}-${actionKey}`}
+            className={strokeDir === 'up' ? 'gx-strum-up' : 'gx-strum-down'}
+          >
+            {strokeDir === 'up' ? (
+              <>
+                <path
+                  d="M174 148 C156 128 156 110 172 96"
+                  fill="none"
+                  stroke="var(--acc-hex)"
+                  strokeWidth={4}
+                  strokeLinecap="round"
+                />
+                <polygon points="163,99 178,90 176,107" fill="var(--acc-hex)" />
+              </>
+            ) : (
+              <>
+                <path
+                  d="M168 58 C150 88 150 120 170 148"
+                  fill="none"
+                  stroke="var(--acc-hex)"
+                  strokeWidth={4.5}
+                  strokeLinecap="round"
+                />
+                <polygon points="160,142 176,154 176,136" fill="var(--acc-hex)" />
+              </>
+            )}
           </g>
         )}
 
-        {/* Pick / alternating-finger overlay */}
-        {mode === 'pick' && (
-          <g>
-            <polygon points="88,120 112,120 100,141" fill={RIGHT_FINGER_COLORS.p} fillOpacity={0.92} stroke="#ffffff" strokeWidth={1.2} />
-            <line x1={144} y1={138} x2={164} y2={138} stroke="#0284c7" strokeWidth={2.4} strokeLinecap="round" />
-            <polygon points="136,138 146,133 146,143" fill="#0284c7" />
-            <polygon points="172,138 162,133 162,143" fill="#7c3aed" />
+        {/* Real studio-illustrated transparent RIGHT HAND — smoothly tracks target string & plucks live! */}
+        <g
+          style={{
+            transform: `translate(${handTx.toFixed(1)}px, ${handTy.toFixed(1)}px)`,
+            transition: 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
+          <g
+            key={strokeAnimClass ? `rstroke-${highlight ?? mode}-${pickStr}-${actionKey}` : 'rrest'}
+            className={strokeAnimClass}
+            filter={`url(#rh-drop-${uid})`}
+          >
+            <image
+              href="/assets/hands/right-hand.png"
+              x={RH_BASE_X}
+              y={RH_BASE_Y}
+              width={RH_IMG_W}
+              height={RH_IMG_H}
+              preserveAspectRatio="xMidYMid meet"
+            />
+
+            {/* p / i / m / a badges anchored directly on the real human fingertips */}
+            {(['p', 'i', 'm', 'a'] as const).map((id) => {
+              const tip = RH_TIPS[id]
+              const cx = RH_BASE_X + tip.lx
+              const cy = RH_BASE_Y + tip.ly
+              const isAct = highlight === id && mode !== 'strum'
+              const dimmed = isDimmed(id) || (hasRightFocus && !isAct)
+              const color = RIGHT_FINGER_COLORS[id]
+              return (
+                <g key={`rh-tip-${id}`} opacity={dimmed ? 0.68 : 1}>
+                  {isAct && (
+                    <circle
+                      key={`rrip-${id}-${actionKey}`}
+                      cx={cx}
+                      cy={cy}
+                      r={10}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={2.4}
+                      className="gx-contact-ripple"
+                    />
+                  )}
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={isAct ? 9.2 : 6.4}
+                    fill={isAct || !hasRightFocus ? color : 'rgba(28, 32, 42, 0.76)'}
+                    stroke={isAct ? '#ffffff' : color}
+                    strokeWidth={isAct ? 2 : 1.3}
+                  />
+                  <text
+                    x={cx}
+                    y={cy + (isAct ? 3.2 : 2.7)}
+                    textAnchor="middle"
+                    fontSize={isAct ? 10 : 7.8}
+                    fontWeight={800}
+                    fill="#ffffff"
+                  >
+                    {id}
+                  </text>
+                </g>
+              )
+            })}
+
+            {/* Tortoiseshell Guitar Pick gripped between p & i in pick mode */}
+            {mode === 'pick' && (
+              <g>
+                <path
+                  d={`M${pickX - 9} ${pickY - 12} C${pickX - 2} ${pickY - 13} ${pickX + 6} ${pickY - 13} ${pickX + 9} ${pickY - 5} L${pickX} ${pickY + 9} L${pickX - 9} ${pickY - 5} Z`}
+                  fill="#d97706"
+                  stroke="#fef3c7"
+                  strokeWidth={1.3}
+                />
+                <text x={pickX} y={pickY - 1} textAnchor="middle" fontSize={9} fontWeight={900} fill="#ffffff">
+                  {pickDir === 'up' ? '↑' : '↓'}
+                </text>
+              </g>
+            )}
           </g>
-        )}
+        </g>
+
+        {/* Bottom legend inside SVG */}
+        <text x={16} y={176} fontSize={9} fill="var(--faint)">
+          俯视实弹（上方6弦最粗 · 下方1弦最细）
+        </text>
+        <text x={364} y={176} textAnchor="end" fontSize={9} fontWeight={600} fill="var(--muted)">
+          p 6/5/4 · i 3 · m 2 · a 1
+        </text>
       </svg>
-
-      {/* Mode banner */}
-      {mode === 'strum' && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="rounded-md bg-[rgb(var(--acc))] px-2 py-1 font-bold text-white">↓ 下扫（重拍全弦）</span>
-          <span className="rounded-md border border-[rgb(var(--acc)/0.6)] bg-[rgb(var(--acc)/0.1)] px-2 py-1 font-semibold text-[rgb(var(--acc))]">↑ 上扫（轻扫 3–1 高音弦）</span>
-          <span className="text-[var(--muted)]">手腕放松，像甩水一样画弧</span>
-        </div>
-      )}
-      {mode === 'pick' && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="rounded-md border border-[var(--border)] bg-[var(--panel)]/70 px-2 py-1 font-semibold text-[var(--text)]">
-            <span className="font-bold text-sky-600 dark:text-sky-300">i</span>–<span className="font-bold text-violet-600 dark:text-violet-300">m</span> 指弹交替
-          </span>
-          <span className="rounded-md border border-[var(--border)] bg-[var(--panel)]/70 px-2 py-1 font-semibold text-[var(--text)]">↓↑ 拨片交替（拇指+食指握拨片）</span>
-        </div>
-      )}
-
-      {/* Finger legend chips */}
-      <div className={`mt-1.5 flex flex-wrap gap-1 ${compact ? 'text-[10px]' : 'text-xs'}`}>
-        {(
-          compact
-            ? ([
-                ['p', '6/5/4弦'],
-                ['i', '3弦'],
-                ['m', '2弦'],
-                ['a', '1弦'],
-              ] as const)
-            : ([
-                ['p', '拇指 · 6/5/4弦低音'],
-                ['i', '食指 · 3弦'],
-                ['m', '中指 · 2弦'],
-                ['a', '无名指 · 1弦'],
-              ] as const)
-        ).map(([id, label]) => (
-          <span key={id} className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--panel)]/70 px-1.5 py-0.5 font-medium text-[var(--muted)]">
-            <span className="inline-block size-2 rounded-full" style={{ backgroundColor: RIGHT_FINGER_COLORS[id] }} aria-hidden />
-            <span className="font-bold text-[var(--text)]">{id}</span> {label}
-          </span>
-        ))}
-        <span className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--border2)] bg-[var(--panel)]/50 px-1.5 py-0.5 font-medium text-[var(--muted)]">
-          小指放松
-        </span>
-      </div>
     </div>
   )
 }
 
 export function TabDirectionMini() {
   const rows = [
-    { label: 'e', stringNo: 1, y: 18, width: 1.2 },
-    { label: 'B', stringNo: 2, y: 34, width: 1.6 },
-    { label: 'G', stringNo: 3, y: 50, width: 2 },
-    { label: 'D', stringNo: 4, y: 66, width: 2.4 },
-    { label: 'A', stringNo: 5, y: 82, width: 2.8 },
-    { label: 'E', stringNo: 6, y: 98, width: 3.2 },
+    { label: 'e', stringNo: 1, y: 20, width: 1.2 },
+    { label: 'B', stringNo: 2, y: 36, width: 1.6 },
+    { label: 'G', stringNo: 3, y: 52, width: 2 },
+    { label: 'D', stringNo: 4, y: 68, width: 2.4 },
+    { label: 'A', stringNo: 5, y: 84, width: 2.8 },
+    { label: 'E', stringNo: 6, y: 100, width: 3.2 },
   ] as const
 
   return (
-    <div className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--panel)]/60 px-2.5 py-2">
-      <svg viewBox="0 0 260 122" className="h-auto w-full select-none" role="img" aria-label="六线谱方向小图：最上面是最细的1弦e，最下面是最粗的6弦E，数字0表示空弦，2表示第2品，从左向右读">
-        <path d="M56 8 H148" fill="none" stroke="var(--muted)" strokeWidth={1.8} strokeLinecap="round" />
-        <polygon points="144,3 156,8 144,13" fill="var(--muted)" />
-        <text x={162} y={12} fontSize={10} fontWeight={600} fill="var(--muted)">从左向右读</text>
+    <div className="min-w-0 rounded-xl border border-[var(--border)] bg-[var(--panel)]/75 px-3 py-2">
+      <svg
+        viewBox="0 0 288 136"
+        className="h-auto w-full select-none"
+        role="img"
+        aria-label="六线谱方向小图：从左向右读（时间顺序），最上面是最细的1弦e，最下面是最粗的6弦E，0表示空弦，品格数越大越靠琴体右方"
+      >
+        <path d="M40 9 H116" fill="none" stroke="var(--muted)" strokeWidth={1.8} strokeLinecap="round" />
+        <polygon points="112,4 124,9 112,14" fill="var(--muted)" />
+        <text x={130} y={13} fontSize={10} fontWeight={600} fill="var(--muted)">从左向右读（时间顺序）</text>
         {rows.map((row) => (
           <g key={row.stringNo}>
-            <line x1={44} y1={row.y} x2={216} y2={row.y} stroke="var(--string-metal)" strokeWidth={row.width} strokeLinecap="round" opacity={0.85} />
-            <text x={36} y={row.y + 4} textAnchor="end" fontSize={12} fontWeight={700} fill="var(--text)">{row.label}</text>
-            <text x={224} y={row.y + 4} fontSize={9} fill="var(--faint)">{row.stringNo}弦</text>
+            <line x1={38} y1={row.y} x2={208} y2={row.y} stroke="var(--string-metal)" strokeWidth={row.width} strokeLinecap="round" opacity={0.85} />
+            <text x={30} y={row.y + 4} textAnchor="end" fontSize={12} fontWeight={700} fill="var(--text)">{row.label}</text>
+            <text
+              x={216}
+              y={row.y + 4}
+              fontSize={9}
+              fontWeight={row.stringNo === 1 || row.stringNo === 6 ? 700 : 500}
+              fill={row.stringNo === 1 || row.stringNo === 6 ? 'var(--text)' : 'var(--faint)'}
+            >
+              {row.stringNo === 1 ? '1弦 e 最细' : row.stringNo === 6 ? '6弦 E 最粗' : `${row.stringNo}弦`}
+            </text>
           </g>
         ))}
-        <line x1={44} y1={14} x2={44} y2={102} stroke="var(--border2)" strokeWidth={1.2} />
-        <line x1={216} y1={14} x2={216} y2={102} stroke="var(--border2)" strokeWidth={1.2} />
-        <text x={74} y={22} textAnchor="middle" fontSize={13} fontWeight={800} fill="var(--text)">0</text>
-        <text x={118} y={38} textAnchor="middle" fontSize={13} fontWeight={800} fill="var(--text)">2</text>
-        <text x={130} y={118} textAnchor="middle" fontSize={10} fill="var(--muted)">0 = 空弦 · 2 = 第2品</text>
+        <line x1={38} y1={16} x2={38} y2={104} stroke="var(--border2)" strokeWidth={1.2} />
+        <line x1={208} y1={16} x2={208} y2={104} stroke="var(--border2)" strokeWidth={1.2} />
+        <text x={68} y={24} textAnchor="middle" fontSize={13} fontWeight={800} fill="var(--text)">0</text>
+        <text x={112} y={40} textAnchor="middle" fontSize={13} fontWeight={800} fill="var(--text)">2</text>
+        <text x={144} y={120} textAnchor="middle" fontSize={9.5} fill="var(--muted)">0 = 空弦 · 2 = 第2品 · 数字越大越靠琴体右方</text>
       </svg>
       <p className="mt-1 text-xs leading-snug text-[var(--muted)]">
-        <span className="font-bold text-[var(--text)]">注意：</span>六线谱方向与低头看琴相反，最上面是最细的 1弦
+        <span className="font-bold text-[var(--text)]">注意：</span>六线谱与主指板/和弦图一样，最上面是最细的 1弦 e，最下面是最粗的 6弦 E。
       </p>
     </div>
   )
@@ -571,6 +1100,12 @@ export interface HandGuideStripProps {
   highlightRightFinger?: string | null
   keepFingers?: number[] | null
   keepLeftFingers?: number[] | null
+  targetStringIdx?: number | null
+  targetFret?: number | null
+  baseFret?: number | null
+  pressedContacts?: LeftFingerContact[] | null
+  strokeDir?: 'down' | 'up' | null
+  actionKey?: string | number
   compact?: boolean
   collapsibleFretMini?: boolean
 }
@@ -583,13 +1118,36 @@ export function HandGuideStrip({
   highlightRightFinger,
   keepFingers,
   keepLeftFingers,
+  targetStringIdx = null,
+  targetFret = null,
+  baseFret = null,
+  pressedContacts = null,
+  strokeDir = null,
+  actionKey = 0,
   compact = false,
-  collapsibleFretMini = false,
 }: HandGuideStripProps) {
   return (
-    <div className={compact ? 'grid min-w-0 gap-2' : 'grid min-w-0 gap-3 md:grid-cols-2'}>
-      <LeftHandDiagram activeFingers={activeLeftFingers ?? undefined} highlightFinger={highlightLeftFinger ?? null} keepFingers={keepFingers ?? keepLeftFingers ?? null} compact={compact} collapsibleFretMini={collapsibleFretMini} />
-      <RightHandDiagram mode={mode} activeFingers={activeRightFingers ?? undefined} highlightFinger={highlightRightFinger ?? null} compact={compact} />
+    <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+      <LeftHandDiagram
+        activeFingers={activeLeftFingers ?? undefined}
+        highlightFinger={highlightLeftFinger ?? null}
+        keepFingers={keepFingers ?? keepLeftFingers ?? null}
+        targetStringIdx={targetStringIdx}
+        targetFret={targetFret}
+        baseFret={baseFret}
+        pressedContacts={pressedContacts}
+        actionKey={actionKey}
+        compact={compact}
+      />
+      <RightHandDiagram
+        mode={mode}
+        activeFingers={activeRightFingers ?? undefined}
+        highlightFinger={highlightRightFinger ?? null}
+        targetStringIdx={targetStringIdx}
+        strokeDir={strokeDir}
+        actionKey={actionKey}
+        compact={compact}
+      />
     </div>
   )
 }
