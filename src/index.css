@@ -209,11 +209,11 @@
 
 @keyframes gx-strum-down {
   0% {
-    transform: translateY(-16px);
+    transform: translateY(14px);
     opacity: 0.7;
   }
   55% {
-    transform: translateY(14px);
+    transform: translateY(-12px);
     opacity: 1;
   }
   100% {
@@ -224,11 +224,11 @@
 
 @keyframes gx-strum-up {
   0% {
-    transform: translateY(16px);
+    transform: translateY(-12px);
     opacity: 0.7;
   }
   55% {
-    transform: translateY(-14px);
+    transform: translateY(10px);
     opacity: 1;
   }
   100% {

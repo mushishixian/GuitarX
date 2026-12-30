@@ -571,24 +571,24 @@ export interface RightHandDiagramProps {
   activeRightFingers?: string[] | null
   highlightFinger?: string | null
   highlightRightFinger?: string | null
-  /** 0 = 6弦 E (top) .. 5 = 1弦 e (bottom) */
+  /** 0 = 6弦 E (bottom) .. 5 = 1弦 e (top) */
   targetStringIdx?: number | null
   strokeDir?: 'down' | 'up' | null
   actionKey?: string | number
   compact?: boolean
 }
 
-const RH_STRING_TOP = 29
-const RH_STRING_GAP = 15.8
-const rhStringY = (stringIdx: number) => RH_STRING_TOP + stringIdx * RH_STRING_GAP
+const RH_STRING_TOP = 30
+const RH_STRING_GAP = 15.6
+const rhStringY = (stringIdx: number) => RH_STRING_TOP + (5 - stringIdx) * RH_STRING_GAP // 5=1弦 top .. 0=6弦 bottom
 
 const RH_STRING_ROWS = [
-  { stringIdx: 0, label: '6E', width: 2.8 },
-  { stringIdx: 1, label: '5A', width: 2.4 },
-  { stringIdx: 2, label: '4D', width: 2.1 },
-  { stringIdx: 3, label: '3G', width: 1.75 },
-  { stringIdx: 4, label: '2B', width: 1.4 },
   { stringIdx: 5, label: '1e', width: 1.1 },
+  { stringIdx: 4, label: '2B', width: 1.4 },
+  { stringIdx: 3, label: '3G', width: 1.75 },
+  { stringIdx: 2, label: '4D', width: 2.1 },
+  { stringIdx: 1, label: '5A', width: 2.4 },
+  { stringIdx: 0, label: '6E', width: 2.8 },
 ] as const
 
 const RIGHT_FINGER_META: { id: 'p' | 'i' | 'm' | 'a'; name: string; scope: string }[] = [
@@ -649,8 +649,21 @@ export function RightHandDiagram({
 
   // Pluck badge anchor: directly above the soundhole centre on the target string.
   const pluckBadgeX = 270
-  const pluckBadgeY = targetStringIdx !== null ? rhStringY(targetStringIdx) : RH_STRING_TOP
+  const pluckBadgeY =
+    targetStringIdx !== null
+      ? rhStringY(targetStringIdx)
+      : highlight === 'p'
+        ? rhStringY(0)
+        : highlight === 'i'
+          ? rhStringY(3)
+          : highlight === 'm'
+            ? rhStringY(4)
+            : highlight === 'a'
+              ? rhStringY(5)
+              : rhStringY(0)
 
+  // New orientation (1e top -> 6E bottom): 下拨 6->1 travels bottom->top on
+  // page (-Y, gx-pluck-up); 勾弦/上拨 1->6 travels top->bottom (+Y, gx-pluck-down).
   const strokeAnimClass =
     mode === 'strum'
       ? strokeDir === 'up'
@@ -658,12 +671,12 @@ export function RightHandDiagram({
         : 'gx-strum-down'
       : mode === 'pick'
         ? pickDir === 'up'
-          ? 'gx-pluck-up'
-          : 'gx-pluck-down'
-        : highlight === 'p'
           ? 'gx-pluck-down'
+          : 'gx-pluck-up'
+        : highlight === 'p'
+          ? 'gx-pluck-up'
           : highlight === 'i' || highlight === 'm' || highlight === 'a'
-            ? 'gx-pluck-up'
+            ? 'gx-pluck-down'
             : undefined
 
   const statusPill = (() => {
@@ -708,7 +721,7 @@ export function RightHandDiagram({
         viewBox="0 0 560 138"
         className={`mx-auto h-auto w-full select-none overflow-hidden rounded-lg ${compact ? 'max-h-[142px]' : 'max-h-[175px]'}`}
         role="img"
-        aria-label={`右手实时拨弦示意图：琴头在左、琴桥在右，上方6弦最粗、下方1弦最细，当前${statusPill}`}
+        aria-label={`右手实时拨弦示意图：琴头在左、琴桥在右，上方1弦最细、下方6弦最粗（与指板和六线谱同向），当前${statusPill}`}
       >
         <defs>
           <radialGradient id={`rh-hole-${uid}`} cx="50%" cy="50%" r="50%">
@@ -719,16 +732,16 @@ export function RightHandDiagram({
         </defs>
 
         {/* Guitar body + acoustic soundhole rosette */}
-        <rect x={14} y={19} width={532} height={99} rx={12} fill="var(--fret-wood)" opacity={0.48} stroke="var(--border)" />
-        <circle cx={270} cy={68.5} r={43} fill={`url(#rh-hole-${uid})`} />
-        <circle cx={270} cy={68.5} r={41} fill="none" stroke="var(--border2)" strokeWidth={1.6} opacity={0.55} />
-        <circle cx={270} cy={68.5} r={36} fill="none" stroke="var(--border)" strokeWidth={0.9} strokeDasharray="3 3" opacity={0.45} />
+        <rect x={14} y={20} width={532} height={98} rx={12} fill="var(--fret-wood)" opacity={0.48} stroke="var(--border)" />
+        <circle cx={270} cy={69} r={43} fill={`url(#rh-hole-${uid})`} />
+        <circle cx={270} cy={69} r={41} fill="none" stroke="var(--border2)" strokeWidth={1.6} opacity={0.55} />
+        <circle cx={270} cy={69} r={36} fill="none" stroke="var(--border)" strokeWidth={0.9} strokeDasharray="3 3" opacity={0.45} />
 
         {/* Orientation strip */}
         <text x={14} y={13} fontSize={12.5} fontWeight={700} fill="var(--muted)">← 琴头</text>
         <text x={546} y={13} textAnchor="end" fontSize={12.5} fontWeight={700} fill="var(--muted)">琴桥 →</text>
 
-        {/* 6 Horizontal Vibrating Strings (top = 6E thickest .. bottom = 1e thinnest) */}
+        {/* 6 Horizontal Vibrating Strings (top = 1e thinnest .. bottom = 6E thickest) */}
         {RH_STRING_ROWS.map((row) => {
           const y = rhStringY(row.stringIdx)
           const isStrActive = activeStrSet.has(row.stringIdx)
@@ -771,24 +784,24 @@ export function RightHandDiagram({
             {strokeDir === 'up' ? (
               <>
                 <path
-                  d="M268 110 C250 84 250 54 268 30"
+                  d="M268 27 C250 38 250 52 268 64"
                   fill="none"
                   stroke="var(--acc-hex)"
                   strokeWidth={4}
                   strokeLinecap="round"
                 />
-                <polygon points="268,26 260,38 276,38" fill="var(--acc-hex)" />
+                <polygon points="268,67 260,55 276,55" fill="var(--acc-hex)" />
               </>
             ) : (
               <>
                 <path
-                  d="M268 28 C250 54 250 84 268 108"
+                  d="M268 108 C250 84 250 54 268 30"
                   fill="none"
                   stroke="var(--acc-hex)"
                   strokeWidth={4.5}
                   strokeLinecap="round"
                 />
-                <polygon points="268,112 260,100 276,100" fill="var(--acc-hex)" />
+                <polygon points="268,26 260,38 276,38" fill="var(--acc-hex)" />
               </>
             )}
           </g>
@@ -812,7 +825,7 @@ export function RightHandDiagram({
             {mode === 'pick' ? (
               <g>
                 <path
-                  d={`M${pluckBadgeX - 13} ${pluckBadgeY - 16} C${pluckBadgeX - 3} ${pluckBadgeY - 17} ${pluckBadgeX + 9} ${pluckBadgeY - 17} ${pluckBadgeX + 13} ${pluckBadgeY - 7} L${pluckBadgeX} ${pluckBadgeY + 13} L${pluckBadgeX - 13} ${pluckBadgeY - 7} Z`}
+                  d={`M${pluckBadgeX - 12} ${pluckBadgeY - 14} C${pluckBadgeX - 3} ${pluckBadgeY - 15} ${pluckBadgeX + 9} ${pluckBadgeY - 15} ${pluckBadgeX + 12} ${pluckBadgeY - 6} L${pluckBadgeX} ${pluckBadgeY + 11} L${pluckBadgeX - 12} ${pluckBadgeY - 6} Z`}
                   fill="#d97706"
                   stroke="#fef3c7"
                   strokeWidth={1.4}
@@ -841,15 +854,17 @@ export function RightHandDiagram({
                 >
                   {highlight}
                 </text>
+                <rect x={pluckBadgeX + 15} y={pluckBadgeY - 9} width={34} height={18} rx={9} fill="var(--panel)" stroke={RIGHT_FINGER_COLORS[highlight]} strokeWidth={1.2} />
                 <text
-                  x={pluckBadgeX}
-                  y={highlight === 'p' ? pluckBadgeY + 21 : pluckBadgeY - 15}
+                  x={pluckBadgeX + 32}
+                  y={pluckBadgeY + 3.8}
                   textAnchor="middle"
-                  fontSize={13}
-                  fontWeight={900}
+                  fontSize={10.5}
+                  fontWeight={800}
                   fill={RIGHT_FINGER_COLORS[highlight]}
+                  pointerEvents="none"
                 >
-                  {highlight === 'p' ? '↓' : '↑'}
+                  {highlight === 'p' ? '下拨' : '勾弦'}
                 </text>
               </g>
             ) : null}
@@ -860,13 +875,13 @@ export function RightHandDiagram({
         <text x={14} y={132} fontSize={11.5} fill="var(--faint)">
           {mode === 'strum'
             ? strokeDir === 'up'
-              ? '上扫：只扫高音 3–1 弦'
-              : '下扫：全 6 弦一起扫'
+              ? '上扫：从 1 弦回扫高音 3–1 弦'
+              : '下扫：从 6 弦扫向 1 弦（全 6 弦）'
             : mode === 'pick'
               ? pickDir === 'up'
                 ? '上拨：拨片由下往上挑弦'
                 : '下拨：拨片由上往下拨弦'
-              : '俯视实弹（上方6弦最粗 · 下方1弦最细）'}
+              : '与指板同向（上1弦最细 · 下6弦最粗）'}
         </text>
         <text x={546} y={132} textAnchor="end" fontSize={11.5} fontWeight={600} fill="var(--muted)">
           p 6/5/4 · i 3 · m 2 · a 1
@@ -931,8 +946,8 @@ export function RightHandDiagram({
           <span className="text-xs font-semibold text-[var(--muted)]">
             {mode === 'strum'
               ? strokeDir === 'up'
-                ? '由下往上扫，只带高音弦'
-                : '由上往下扫，六弦齐响'
+                ? '从 1 弦回扫高音 3–1 弦'
+                : '从 6 弦扫向 1 弦，六弦齐响'
               : `${highlight === 'm' ? 'm 指持拨片' : 'i 指持拨片'} · ${targetStringIdx !== null ? `目标 ${6 - targetStringIdx}弦` : '单弦'}`}
           </span>
         </div>
