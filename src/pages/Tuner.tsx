@@ -559,13 +559,14 @@ function HeadstockGuide({
   const progressLabels = STRINGS.map((s) => `${s.no}${s.no === 1 ? 'e' : s.name.charAt(0)}`)
 
   return (
-    <section className="rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-3.5 shadow-sm">
+    <section className="flex flex-1 flex-col justify-between rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-3.5 shadow-sm">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-bold">琴头弦钮定位</h2>
         <span className="text-[11px] text-[var(--faint)]">点击弦钮可手动切弦</span>
       </div>
 
-      <svg viewBox="0 0 300 222" className="mx-auto mt-2 h-auto max-h-[170px] w-full max-w-[300px] text-[var(--faint)]" aria-hidden>
+      <div className="flex min-h-0 flex-1 items-center justify-center py-1">
+      <svg viewBox="0 0 300 222" className="mx-auto h-auto max-h-[210px] w-full max-w-[300px] text-[var(--faint)]" aria-hidden>
         <defs>
           <linearGradient id="headstock-wood" x1="0" y1="0" x2="1" y2="1">
             <stop offset="0%" stopColor="#9a6535" />
@@ -715,7 +716,9 @@ function HeadstockGuide({
           )
         })}
       </svg>
+      </div>
 
+      <div className="shrink-0">
       {/* Six-string completion dots: green check once a string is tuned */}
       <div className="mt-3 flex items-center justify-between gap-1" aria-label="已调弦进度">
         {STRINGS.map((s, i) => {
@@ -768,6 +771,7 @@ function HeadstockGuide({
                 ? '· 偏高，放松 ↓'
                 : '· 待拨弦'}
         </span>
+      </div>
       </div>
     </section>
   )
@@ -1820,7 +1824,7 @@ export default function TunerPage({ onGoPractice }: { onGoPractice?: () => void 
               }}
             />
 
-            <section className="flex flex-1 flex-col justify-between rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-3.5 shadow-sm">
+            <section className="shrink-0 rounded-2xl border border-[var(--border2)] bg-[var(--panel)] p-3.5 shadow-sm">
               <h2 className="text-sm font-bold">新手防断弦调音技巧</h2>
               <ol className="mt-2.5 space-y-2 text-xs leading-relaxed text-[var(--muted)]">
                 <li className="flex items-start gap-2">

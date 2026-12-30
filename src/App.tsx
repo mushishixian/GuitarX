@@ -118,7 +118,7 @@ function DashboardView({
       badgeClass: 'bg-sky-500/10 text-sky-600 dark:bg-sky-400/10 dark:text-sky-300',
     },
     {
-      label: '继续入门课',
+      label: '继续指弹课',
       desc: nextLesson.title,
       view: 'beginner',
       icon: BookOpen,
@@ -133,7 +133,7 @@ function DashboardView({
     },
   ]
 
-  const rhythmSteps = ['调音', '爬格子热身', '入门课', '稳拍验收']
+  const rhythmSteps = ['调音', '爬格子热身', '指弹入门', '稳拍验收']
 
   const latencyCalibrated = audioPrefs.latencyOffsetMs !== 0
   const kpis: Array<{ label: string; value: string; hint: string; valueClass?: string }> = [
@@ -388,7 +388,7 @@ export default function App() {
   }, [metronomeOpen])
 
   const navItems: Array<{ id: ViewId; icon: LucideIcon; label: string }> = [
-    { id: 'beginner', icon: BookOpen, label: '吉他入门' },
+    { id: 'beginner', icon: BookOpen, label: '指弹入门' },
     { id: 'spider', icon: Grid3x3, label: '每日爬格子' },
     { id: 'tuner', icon: Music4, label: '调音器' },
     { id: 'arranger', icon: Layers, label: '谱面同步' },

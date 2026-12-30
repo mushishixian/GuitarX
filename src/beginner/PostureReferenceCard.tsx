@@ -233,8 +233,15 @@ export function selectPosturesForLesson(
   activeChordName?: string | null,
   chordNames?: string[],
 ): PostureItem[] {
-  if (lesson.id === 's0-right-hand') return collectItems(['right-pima'])
+  if (
+    lesson.id === 's0-right-hand' ||
+    lesson.id === 's0-thumb-bass' ||
+    lesson.id === 's0-ima-roll'
+  )
+    return collectItems(['right-pima'])
   if (lesson.id === 's0-open-check') return collectItems(['right-pima', 'left-spider'])
+  if (lesson.id === 's3-etude-romance') return collectItems(['right-pima', 'left-spider'])
+  if (lesson.travisStage) return collectItems(['chord-am', 'right-pima'])
 
   const orderedChords: string[] = []
   const seenChords = new Set<string>()
@@ -266,6 +273,10 @@ export function selectPosturesForLesson(
     if (lesson.kind === 'strum') ids.push('right-strum-pick')
     else if (lesson.kind === 'arpeggio' || lesson.kind === 'chord_check') ids.push('right-pima')
     return collectItems(ids)
+  }
+
+  if (lesson.kind === 'arpeggio' && orderedChords.length === 0) {
+    return collectItems(['right-pima', 'left-spider'])
   }
 
   if (

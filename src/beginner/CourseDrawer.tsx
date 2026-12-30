@@ -61,8 +61,8 @@ export default function CourseDrawer({
       <aside className="relative z-10 flex h-full w-[min(88vw,360px)] flex-col border-r border-[var(--border)] bg-[var(--panel)] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3.5">
           <div>
-            <h2 className="text-base font-bold">入门课程路线图</h2>
-            <p className="text-xs text-[var(--faint)]">按阶段解锁练习 · 随时可跳课</p>
+            <h2 className="text-base font-bold">现代指弹入门路线图</h2>
+            <p className="text-xs text-[var(--faint)]">Stage 0–3 指弹主线 · Stage 4 选修扩展</p>
           </div>
           <button
             type="button"
@@ -77,7 +77,7 @@ export default function CourseDrawer({
         {/* Mainline progress */}
         <div className="border-b border-[var(--border)] bg-[var(--sunken)]/50 px-4 py-3">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold">主线通关进度（Stage 0–3）</span>
+            <span className="font-semibold">指弹主线进度（Stage 0–3）</span>
             <span className="font-bold tabular-nums text-[rgb(var(--acc))]">
               {doneCount}/{mainline.length}（{pct}%）
             </span>
@@ -129,8 +129,15 @@ export default function CourseDrawer({
             return (
               <section key={stage.title}>
                 <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                  <h3 className="text-xs font-bold text-[var(--text)]">
-                    Stage {si} · {stage.title}
+                  <h3 className="flex items-center gap-1.5 text-xs font-bold text-[var(--text)]">
+                    <span>
+                      Stage {si} · {stage.title}
+                    </span>
+                    {si === 4 && (
+                      <span className="rounded-full bg-[var(--sunken)] px-1.5 py-px text-[10px] font-medium text-[var(--muted)]">
+                        选修
+                      </span>
+                    )}
                   </h3>
                   <span className="text-[11px] tabular-nums text-[var(--faint)]">
                     {stageDone}/{items.length}
