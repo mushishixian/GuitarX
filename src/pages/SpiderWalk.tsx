@@ -619,6 +619,7 @@ export default function SpiderWalkPage({
   const freeNoteIdToIdxRef = useRef<Map<number, number>>(new Map())
   const lastFreePosRef = useRef<{ stringIdx: number; fret: number } | null>(null)
   const gridStartSecRef = useRef<number | null>(null)
+  const sessionStartSecRef = useRef<number>(0)
   const finishTimerRef = useRef<number | null>(null)
   const playheadRafRef = useRef(0)
   const countInTimersRef = useRef<number[]>([])
@@ -1187,6 +1188,7 @@ export default function SpiderWalkPage({
       }
 
       if (!sessionActiveRef.current) return
+      if (ev.onsetTimeSec < sessionStartSecRef.current) return
 
       const effectiveOnsetSec = ev.onsetTimeSec - latencyMsRef.current / 1000
       const curMode = modeRef.current
@@ -1670,6 +1672,7 @@ export default function SpiderWalkPage({
     setBuzzIdxs(new Set())
     setLiveNoiseCount(0)
     gridStartSecRef.current = null
+    sessionStartSecRef.current = 0
     setFeedback(null)
     setModalOpen(false)
     setLoopPassCount(0)
@@ -1709,6 +1712,7 @@ export default function SpiderWalkPage({
         if (gen !== sessionGenRef.current || !aliveRef.current) return
       }
 
+      sessionStartSecRef.current = handleRef.current?.context.currentTime ?? 0
       sessionActiveRef.current = true
       setSessionActive(true)
 

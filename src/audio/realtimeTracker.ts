@@ -294,17 +294,8 @@ export class RealtimeGuitarTracker {
   }
 
   reset(): void {
-    this.ring.fill(0)
-    this.ringPos = 0
-    this.ringFilled = 0
-    this.prevSample = 0
-    this.prevWinRms = 0
-    this.slowWinRms = 0
-    this.slowHf = 0
-    this.smoothedRms = 0
-    this.lastOnsetSec = -10
-    this.active = null
-    this.prevCommittedMidi = null
+    // Keep signal history and any ringing note: clearing them makes the next
+    // block look like a fresh clean onset from residual sound at loop restarts.
     this.lastLive = null
     this.liveMissCount = 0
     this.liveSamplesSinceEval = 0

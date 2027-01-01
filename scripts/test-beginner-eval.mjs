@@ -90,6 +90,39 @@ console.log('== RealtimeGuitarTracker: DI plucks & low-latency onset ==')
   check('finalize events emitted with positive sustainMs', ends.length === 4 && ends.every((e) => e.sustainMs > 150), `sustain=${ends.map((e) => e.sustainMs).join(',')}`)
 }
 
+console.log('== RealtimeGuitarTracker: reset() keeps ringing tail (no phantom onset) ==')
+{
+  const events = []
+  const tracker = new RealtimeGuitarTracker({
+    noiseFloor: 0.008,
+    onOnset: (e) => events.push(e),
+  })
+  tracker.setExpectedMidi(55)
+  const buf = new Float32Array(Math.round(2.2 * SR))
+  renderPluck(buf, 0.1, 55, { level: 0.25, durSec: 0.9 })
+  renderPluck(buf, 1.4, 55, { level: 0.25, durSec: 0.6 })
+
+  const cut = Math.round(0.35 * SR)
+  for (let pos = 0; pos < cut; pos += 256) {
+    const end = Math.min(cut, pos + 256)
+    tracker.processBlock(buf.subarray(pos, end), SR, end / SR)
+  }
+  const beforeReset = events.length
+  events.length = 0
+  tracker.reset()
+  for (let pos = cut; pos < buf.length; pos += 256) {
+    const end = Math.min(buf.length, pos + 256)
+    tracker.processBlock(buf.subarray(pos, end), SR, end / SR)
+  }
+  tracker.flush(buf.length / SR)
+
+  check('original pluck detected before reset', beforeReset === 1, `got ${beforeReset}`)
+  check('reset() does not re-trigger the still-ringing note', events.length === 1, `got ${events.length}: ${JSON.stringify(events.map((e) => e.onsetTimeSec))}`)
+  if (events.length === 1) {
+    check('the only post-reset onset is the real next pluck', Math.abs(events[0].onsetTimeSec - 1.4) < 0.03 && events[0].midi === 55, `t=${events[0].onsetTimeSec} midi=${events[0].midi}`)
+  }
+}
+
 console.log('== Spider Walk evaluator: tight vs weak pinky + crossing hesitation ==')
 {
   const notes = buildSpiderNotes('1234-up', 5, 'quarter')

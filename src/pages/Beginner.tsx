@@ -319,6 +319,7 @@ export default function BeginnerPage({
   const errorIdxsRef = useRef<Set<number>>(new Set())
   const buzzIdxsRef = useRef<Set<number>>(new Set())
   const gridStartSecRef = useRef<number | null>(null)
+  const sessionStartSecRef = useRef<number>(0)
   const finishTimerRef = useRef<number | null>(null)
   const playheadRafRef = useRef<number>(0)
   const countInTimersRef = useRef<number[]>([])
@@ -725,6 +726,7 @@ export default function BeginnerPage({
         }
         return
       }
+      if (ev.onsetTimeSec < sessionStartSecRef.current) return
       const curLesson = lessonRef.current
 
       if (curLesson.kind === 'chord_switch' && curLesson.switchPair) {
@@ -1271,6 +1273,7 @@ export default function BeginnerPage({
     buzzIdxsRef.current.clear()
     setBuzzIdxs(new Set())
     gridStartSecRef.current = null
+    sessionStartSecRef.current = 0
     setFeedback(null)
     setReport(null)
     setSimpleSummary(null)
@@ -1311,6 +1314,7 @@ export default function BeginnerPage({
         if (gen !== sessionGenRef.current || !aliveRef.current) return
       }
 
+      sessionStartSecRef.current = handleRef.current?.context.currentTime ?? 0
       sessionActiveRef.current = true
       setSessionActive(true)
 
